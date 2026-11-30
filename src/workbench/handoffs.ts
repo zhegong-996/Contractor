@@ -43,6 +43,7 @@ type HandoffPorts = {
   askHuman: (project: Project, input: Omit<HumanDecision, 'id' | 'member' | 'project' | 'openedAt' | 'closedAt'>) => unknown;
   clearExecutionDecisions: (id: string) => void;
   reportBlocked: (id: string, work: Work, reason: string, kind: ExecutionBlockKind) => void;
+  settleUnstarted: (job: Job, id: string, summary: string) => void;
   outputFor: (ticket: string) => Output | undefined;
   readableOutput: (ticket: string) => Output | undefined;
   manifestFor: (run: number, attempt?: number) => Assembled | undefined;
@@ -68,7 +69,7 @@ export function openHandoffs(deps: {
   const { workOf, saveWork, ticketFor, audit, runsFor, activeLane, cardsFor, isActive, version, selectAgent, selectDevice, deviceAllowed,
     maintain, mayStart, mandateCurrent, developmentAuthorized, authorizesDevelopment, askDevelopment, requestAccess, needed, accessReader,
     ingest, askHuman, clearExecutionDecisions, reportBlocked, outputFor, readableOutput, manifestFor, childResultsUsable,
-    recoverDelegations, requestReviewAccess } = ports;
+    recoverDelegations, requestReviewAccess, settleUnstarted } = ports;
 
   function renewExecutionAccess(id: string, ticket: Ticket, work: Work, request: string) {
     if (ticket.ended || handingOff(work) || !runsFor(id).some(run => run.lane === activeLane(id))) return;
@@ -92,6 +93,7 @@ export function openHandoffs(deps: {
 
   function cancelUnstarted(job: Job, id: string, summary: string) {
     confirmOldStop(id, job.run, 'not-launched');
+    settleUnstarted(job, id, summary);
     hub.finish(job.run, job.token, { outcome: 'cancelled', summary });
   }
 

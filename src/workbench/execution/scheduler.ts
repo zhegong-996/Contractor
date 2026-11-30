@@ -256,7 +256,7 @@ export function openScheduler(file: string, initialRules: ExecutionRule[], clock
           for (const _ of result[key] ?? []) rejected.push({ what: key, reason: '未完成的执行不能产生业务动作' });
         }
         const attempts = row.attempts + (result.outcome === 'failed' ? 1 : 0);
-        const retry = result.outcome === 'failed' && !row.cancel_at && attempts < maxAttempts;
+        const retry = result.outcome === 'failed' && result.retryable !== false && !row.cancel_at && attempts < maxAttempts;
         const state = retry ? 'queued' : result.outcome;
         const at = now();
         const notBefore = retry ? iso(clock() + Math.min(300_000 * 2 ** (attempts - 1), 3_600_000)) : row.not_before;

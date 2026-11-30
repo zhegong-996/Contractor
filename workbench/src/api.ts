@@ -63,13 +63,49 @@ export class ApiError extends Error {
 
 export const mayKeepStale = (error: Error | null) => error instanceof ApiError ? error.status >= 500 : error instanceof TypeError;
 
+const wait = (ms: number, signal?: AbortSignal | null) => new Promise<void>((resolve, reject) => {
+  if (signal?.aborted) return reject(new DOMException('Aborted', 'AbortError'));
+  const timer = window.setTimeout(resolve, ms);
+  signal?.addEventListener('abort', () => {
+    window.clearTimeout(timer);
+    reject(new DOMException('Aborted', 'AbortError'));
+  }, { once: true });
+});
+
+function networkError(error: unknown) {
+  return error instanceof TypeError;
+}
+
+export async function fetchWithNetworkRetry(
+  input: RequestInfo | URL,
+  init: RequestInit,
+  retries: number,
+  fetcher: typeof fetch = fetch,
+  sleeper: (ms: number, signal?: AbortSignal | null) => Promise<void> = wait,
+) {
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      const response = await fetcher(input, init);
+      if (![408, 502, 503, 504].includes(response.status) || attempt >= retries) return response;
+    } catch (error) {
+      if (init.signal?.aborted || !networkError(error) || attempt >= retries) throw error;
+    }
+    await sleeper(200 * (attempt + 1) ** 2, init.signal);
+  }
+}
+
+export const safelyRepeatableRequest = (route: string, data: unknown) =>
+  data === undefined || route === 'login'
+  || !!data && typeof data === 'object' && typeof (data as { nonce?: unknown }).nonce === 'string';
+
 export async function api<T = { ok: boolean }>(route: string, data?: unknown, signal?: AbortSignal): Promise<T> {
-  const response = await fetch('/api/' + route, {
+  const response = await fetchWithNetworkRetry('/api/' + route, {
     signal,
+    cache: 'no-store',
     ...(data === undefined ? {} : {
       method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(data),
     }),
-  });
+  }, safelyRepeatableRequest(route, data) ? 2 : 0);
   if (response.status === 401 && route !== 'login') window.dispatchEvent(new Event('contractor-session-expired'));
   const payload = await response.json().catch(error => {
     if (signal?.aborted) throw error;

@@ -44,14 +44,19 @@ export function readCodex(stdout: string, code: number | null): Reading {
   const events = jsonLines(stdout);
   const result = events.findLast(event => event.type === 'turn.completed' || event.type === 'turn.failed');
   const output = events.findLast(event => event.type === 'item.completed' && event.item?.type === 'agent_message');
+  const failure = result?.type === 'turn.failed'
+    ? string(result.error?.message) ?? string(events.findLast(event => event.type === 'error')?.message)
+    : undefined;
   const counters = result?.usage;
   const usage = counters && {
     input: number(counters.input_tokens), output: number(counters.output_tokens), cached: number(counters.cached_input_tokens),
   } satisfies Usage;
   const text = result?.type === 'turn.completed' && code === 0 ? string(output?.item?.text) : undefined;
+  const permanentFailure = failure && /usage limit|not enough credits|purchase more credits|quota exceeded|额度.*(?:用完|耗尽|不足)|配额.*(?:用完|耗尽|不足)/i.test(failure);
   return { session: string(events.find(event => event.type === 'thread.started')?.thread_id),
     started: events.some(event => event.type === 'turn.started'), finished: !!result, sessionUsage: usage, text,
-    ...(code !== null && !text && { error: 'Codex 未完整交付本轮成果' }) };
+    ...(code !== null && !text && { error: failure?.slice(0, 500) ?? 'Codex 未完整交付本轮成果' }),
+    ...(permanentFailure && { retryable: false, notLaunched: true }) };
 }
 
 /** Codex reports the session total, including turns completed before a resume. */

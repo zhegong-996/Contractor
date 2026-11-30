@@ -146,6 +146,10 @@ export class TokenPoints {
       .run(state, reserved, billed, tokens, run, attempt);
   }
 
+  releaseUnstarted(run: number, attempt: number) {
+    this.settle(run, attempt, 'unstarted', undefined, true, true);
+  }
+
   receipts(project: string) {
     return this.db.prepare(`SELECT p.* FROM workbench_point_charge p JOIN workbench_budget_charge c ON c.run=p.run AND c.attempt=p.attempt
       WHERE c.project=? ORDER BY p.run,p.attempt`).all(project).map(row => {
