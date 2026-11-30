@@ -170,14 +170,24 @@ test('远端重领沿用本轮租约，换端只在匹配的停机回执后派�
   await assert.rejects(work.deviceWork(remote.token, poll()), { status: 403 });
   await work.deviceWork(remote.token, poll(), true);
   work.setBudget('product', { kind: 'execution', subject: 'store' }, 'day', 2);
+  work.deviceOffline(remote.token, true);
+  const offline = work.myWorkers('engineering').devices.find(d => d.id === remote.id);
+  assert.ok(offline?.lastSeen && !offline.connected);
+  const ready = await work.dispatchReadiness('product', 'store', { device: remote.id, agent: 'claude' });
+  assert.equal(ready.state, 'waiting-device');
   const started = work.start('product', { project: 'store', title: '门店推荐理由', request: '核对穿着场景', agent: 'auto',
-    nonce: randomUUID(), material: [], priority: 'normal' });
+    device: remote.id, nonce: randomUUID(), material: [], priority: 'normal' });
   const id = await wait(() => work.resolveStart('product', started.trigger) ?? undefined, '平台按规则建立工单');
-  assert.equal((await work.deviceWork(remote.token, pause(), true)).job, undefined);
+  assert.equal((await work.deviceWork(remote.token, { ...pause(), diagnostic: 'codex-login' }, true)).job, undefined);
+  const diagnosing = work.myWorkers('engineering').devices.find(d => d.id === remote.id);
+  assert.ok(diagnosing?.connected && diagnosing.claimsPaused);
+  assert.equal(diagnosing.diagnostic, 'codex-login');
+  assert.equal(work.myWorkers('product').devices.some(d => d.id === remote.id), false);
   const paused = work.projectDevices('engineering', 'store').find(d => d.id === remote.id);
   assert.ok(paused?.claimsPaused && !paused.online && paused.eligible);
   const old = await wait(async () => (await work.deviceWork(remote.token, poll(), true)).job ?? undefined, '远端接单');
   assert.equal(work.projectDevices('engineering', 'store').find(d => d.id === remote.id)?.claimsPaused, false);
+  assert.equal(work.myWorkers('engineering').devices.find(d => d.id === remote.id)?.diagnostic, undefined);
   assert.equal((await work.deviceWork(remote.token, pause(), true)).job, undefined, '凭据暂停时不重发还未启动的租约');
   assert.equal(old.agent.id, 'claude');
   assert.equal(old.agent.command, undefined);

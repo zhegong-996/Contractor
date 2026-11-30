@@ -204,31 +204,39 @@ function PersonalAgentForm({ current, project, canConnect }: { current: Agent; p
   </form>;
 }
 
+const workerRecovery = {
+  'codex-login': '到这台设备运行原来的连接命令，完成 Codex 登录。系统会沿用原配对。',
+  'codex-sandbox': '到这台设备按执行端手册核对隔离工具。修复后用原命令连接。',
+  'acp-unavailable': '到这台设备核对 ACP 版本、隔离工具和成员模型授权，然后使用原命令连接。',
+};
+
 export function MyWorkers({ workspace }: { workspace: Overview }) {
   const data = useData<Workers>('account/workers', 4000);
   const [edit, setEdit] = useState<Workers['devices'][number]>();
   const [pair, setPair] = useState(false);
   const [selected, setSelected] = useState<string[]>([]);
   const { run, busy } = useActions();
-  if (data.error) return <Failure error={data.error} retry={() => void data.refetch()} />;
+  if (data.error && (!mayKeepStale(data.error) || !data.data)) return <Failure error={data.error} retry={() => void data.refetch()} />;
   if (!data.data) return <Loading />;
   const { projects, devices, connectUrl } = data.data;
   const local = workspace.agents.some(agent => agent.owner === workspace.actor && agent.active && agent.executionCapabilities.local
     && projects.some(project => agent.projects.includes(project.id)));
   return <>
+    {data.error && <Failure error={new Error('暂时无法刷新设备，以下是上次状态。')} retry={() => void data.refetch()} />}
     <Section title="我的 Worker" action={!connectUrl && local && <Button size="sm" variant="outline" onClick={() => setPair(true)}>连接工作台主机</Button>}>
       {connectUrl ? <details className="minor-disclosure" open={!devices.length}>
         <summary>连接电脑或云服务器</summary>
         <RunnerConnectInstructions url={connectUrl} legacy={workspace.executionRuntime !== 'contractor'} />
       </details> : <p className="muted-text">团队尚未设置远程接入地址。</p>}
       {devices.length ? <div className="detail-stack">{devices.map(device =>
-        <div className="record-row" key={device.id}><Laptop size={18} aria-hidden="true" /><strong>{device.name}</strong>
-          <Pill tone={device.online ? 'green' : 'neutral'}>{device.state === 'retired' ? '已退役' : device.state === 'lost' ? '已丢失'
-            : device.state === 'suspended' || device.claimsPaused ? '暂停接单' : device.online ? '在线' : '离线'}</Pill>
+        <article className="worker-device" key={device.id}><div className="record-row">
+          <Laptop size={18} aria-hidden="true" /><strong>{device.name}</strong>
+          <Pill tone={device.state !== 'active' || !device.connected ? 'neutral' : device.diagnostic || device.claimsPaused ? 'amber' : 'green'}>
+            {device.state === 'retired' ? '已退役' : device.state === 'lost' ? '已丢失' : device.state === 'suspended' ? '已暂停'
+              : !device.connected ? '离线' : device.running ? '在线 · 执行中'
+                : device.claimsPaused ? '已连接 · 暂不接单' : device.diagnostic ? '在线 · 部分引擎待就绪' : '在线 · 可接单'}</Pill>
           <span>{device.engines.map(engine => engine === 'codex' ? 'Codex' : 'Claude Code').join('、')
             || workspace.agents.find(agent => agent.id === device.agent)?.title || device.agent}</span>
-          {device.independent && device.online && device.readyEngines.length < device.engines.length
-            && <Pill tone="amber">部分引擎待就绪</Pill>}
           <span className="muted-text">{projects.filter(row => device.projects.includes(row.id)).map(row => row.title).join('、') || '尚未授权项目'}</span>
           {device.scopeEditable && device.state !== 'retired' && <Button size="sm" variant="outline" onClick={() => {
             setEdit(device); setSelected(device.projects);
@@ -236,7 +244,16 @@ export function MyWorkers({ workspace }: { workspace: Overview }) {
           {device.state === 'active' || device.state === 'suspended' ? <Button size="sm" variant="ghost" disabled={busy}
             onClick={() => void run(() => api('device/' + device.id, { state: device.state === 'active' ? 'suspended' : 'active' }), '设备状态已更新')}>
             {device.state === 'active' ? '暂停接单' : '恢复接单'}</Button> : null}
-        </div>)}</div> : <Empty title="暂无执行设备" icon={<Laptop />} />}
+        </div>
+        {device.state === 'active' && (device.diagnostic || device.claimsPaused || !device.connected) && <div className="worker-recovery">
+          {device.diagnostic ? <p>{workerRecovery[device.diagnostic]}</p>
+            : !device.connected ? <p>{device.lastSeen ? <>上次连线 {date(new Date(device.lastSeen).toISOString(), true)}。 </> : null}
+              在原设备运行原来的连接命令。已派到这台设备的工单会等待它上线。</p>
+              : <p>设备已连上。请在设备终端核对接单提示。</p>}
+          {device.diagnostic && device.diagnostic !== 'codex-login' && <a className="text-button"
+            href="https://github.com/zhegong-996/Contractor/blob/main/docs/WORKBENCH-REMOTE-RUNNER.md" target="_blank" rel="noreferrer">执行端手册</a>}
+        </div>}
+        </article>)}</div> : <Empty title="暂无执行设备" icon={<Laptop />} />}
     </Section>
     {pair && <LocalWorkerPair workspace={workspace} close={() => setPair(false)} />}
     {edit && <Modal title={'接单范围 · ' + edit.name} close={() => setEdit(undefined)}>

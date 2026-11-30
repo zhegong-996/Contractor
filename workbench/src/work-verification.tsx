@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { ArrowUpRight, ClipboardCheck } from 'lucide-react';
 import { api, part, type Ticket } from './api.ts';
 import { Button } from './components/button.tsx';
@@ -43,11 +43,11 @@ function plannedChecks(ticket: Ticket): Check[] {
 }
 
 type VerificationProps = {
-  ticket: Ticket; revision?: string; deliveryHref: string;
+  ticket: Ticket; caseFocus?: string; revision?: string; deliveryHref: string;
   selectVersion: (revision?: string) => void; onRework?: (reason: string) => void;
 };
 
-export function WorkVerification({ ticket, revision, deliveryHref, selectVersion, onRework }: VerificationProps) {
+export function WorkVerification({ ticket, caseFocus, revision, deliveryHref, selectVersion, onRework }: VerificationProps) {
   const current = !revision || revision === ticket.result?.revision;
   const version = revision && !current ? ticket.versions.find(row => row.revision === revision) : undefined;
   const versionNumber = version?.version ?? ticket.work.version ?? 1;
@@ -81,7 +81,7 @@ export function WorkVerification({ ticket, revision, deliveryHref, selectVersion
         {current && !hidden && ticket.result && report?.execution && ticket.deliveryVerification?.mayRecheck &&
           <RecheckDelivery ticket={ticket.id} revision={ticket.result.revision} head={ticket.deliveryVerification.head} />}
       </div>
-      {checks.length ? <CheckList key={revision ?? ticket.result?.revision ?? 'plan'} ticket={ticket.id} checks={checks}
+      {checks.length ? <CheckList caseFocus={caseFocus} key={revision ?? ticket.result?.revision ?? 'plan'} ticket={ticket.id} checks={checks}
         report={report} reportRevision={current ? ticket.result?.revision : version?.revision}
         recordRevision={mayRecord} onRework={current ? onRework : undefined} />
         : <Empty icon={<ClipboardCheck />} title={!current && !version ? '找不到指定版本'
@@ -91,12 +91,20 @@ export function WorkVerification({ ticket, revision, deliveryHref, selectVersion
   </div>;
 }
 
-function CheckList({ ticket, report, checks, reportRevision, recordRevision, onRework }: {
-  ticket: string; report: Omit<Report, 'mayRecord'> | undefined; checks: Check[]; reportRevision?: string; recordRevision?: string;
+function CheckList({ ticket, report, checks, caseFocus, reportRevision, recordRevision, onRework }: {
+  ticket: string; report: Omit<Report, 'mayRecord'> | undefined; checks: Check[]; caseFocus?: string; reportRevision?: string; recordRevision?: string;
   onRework?: (reason: string) => void;
 }) {
   const [filter, setFilter] = useState<Filter>('all');
-  const [selected, setSelected] = useState<string>();
+  const [selected, setSelected] = useState(caseFocus);
+  const focused = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    if (!caseFocus) return;
+    setFilter('all');
+    setSelected(caseFocus);
+    focused.current?.focus({ preventScroll: true });
+    focused.current?.scrollIntoView({ block: 'nearest' });
+  }, [caseFocus]);
   const [editing, edit] = useState<{ row: ManualCheck; revision: string; head: Report['head'] }>();
   const { busy, run } = useActions();
   const counts = { all: checks.length, failed: 0, pending: 0, passed: 0 };
@@ -116,7 +124,7 @@ function CheckList({ ticket, report, checks, reportRevision, recordRevision, onR
       逐项检查已通过，仍需核对本版 GitHub 检查结论。</p>}
     {check ? <div className="verification-grid">
       <div className="verification-list" role="group" aria-label="核对项">
-        {shown.map(row => <button key={checkKey(row)} type="button" className="verification-item"
+        {shown.map(row => <button key={checkKey(row)} type="button" className="verification-item" ref={caseFocus === checkKey(row) ? focused : undefined}
           aria-pressed={checkKey(row) === checkKey(check)} onClick={() => setSelected(checkKey(row))}>
           <span className="verification-item-title"><strong>{row.title}</strong><small>{kinds[row.kind]}</small></span>
           <CheckState state={row.state} />

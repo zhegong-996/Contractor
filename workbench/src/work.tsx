@@ -827,7 +827,7 @@ function TicketVerification(props: PageProps & {
   const [reason, rework] = useState<string>();
   const current = !revision || revision === ticket.result?.revision;
   return <div className="detail-stack decision-focus" data-decision-focus="acceptance" tabIndex={-1}>
-    <WorkVerification ticket={ticket} revision={revision} deliveryHref={deliveryHref} selectVersion={selectVersion}
+    <WorkVerification ticket={ticket} caseFocus={route.verificationCase} revision={revision} deliveryHref={deliveryHref} selectVersion={selectVersion}
       onRework={current && ticket.actions.revise ? rework : undefined} />
     {current && <VersionDecision {...props} onRevise={() => rework('')} />}
     {current && reason !== undefined && ticket.actions.revise && <Revise ticket={ticket} project={project}

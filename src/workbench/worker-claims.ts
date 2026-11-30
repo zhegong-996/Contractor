@@ -21,7 +21,7 @@ export function workerClaims(hub: Pick<ExecutionHub, 'heartbeat' | 'cancels' | '
   return function claim(request: Parameters<WorkerHub['work']>[0], device?: Device): { claimed: Job } | WorkResponse {
     const running = (request.running ?? []).filter(id => devices.leasedTo(id) === device?.id);
     if (device) devices.heartbeat(device.id, true, request.capacity !== false || running.length > 0,
-      device.worker?.engines.filter(engine => request.engines?.includes(engine)));
+      device.worker?.engines.filter(engine => request.engines?.includes(engine)), running.length > 0, request.diagnostic);
     if (!isRemoteDevice(device)) for (const id of running) trackWorkerProcesses(id, false, rules.homeForRun(id));
     hub.heartbeat(worker, running);
     for (const id of running) {

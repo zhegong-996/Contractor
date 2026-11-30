@@ -18,7 +18,7 @@ test('固定 HTTPS 地址将浏览器确认和 Worker 协议转到各自端口',
       received.push(kind);
       res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({
         kind, path: req.url, host: req.headers.host, cookie: req.headers.cookie, auth: req.headers.authorization,
-        encoding: req.headers['accept-encoding'], driver: req.headers['x-contractor-execution'], origin: req.headers.origin, range: req.headers.range,
+        encoding: req.headers['accept-encoding'], diagnostic: req.headers['x-contractor-runner-health'], driver: req.headers['x-contractor-execution'], origin: req.headers.origin, range: req.headers.range,
       }));
     }).listen(0, '127.0.0.1');
     await once(server, 'listening');
@@ -53,9 +53,9 @@ test('固定 HTTPS 地址将浏览器确认和 Worker 协议转到各自端口',
   const packed = await fetch(base + script, { headers: { 'accept-encoding': 'br' } });
   assert.equal((await packed.json()).encoding, 'br');
   const protocol = '/api/runner/protocol';
-  const headers = { 'content-type': 'application/json', authorization: 'Bearer fixture', 'x-contractor-execution': 'contractor' };
+  const headers = { 'content-type': 'application/json', authorization: 'Bearer fixture', 'x-contractor-execution': 'contractor', 'x-contractor-runner-health': 'codex-login' };
   assert.deepEqual(await fetch(base + protocol, { method: 'POST', headers, body: '{}' }).then(res => res.json()), {
-    kind: 'runner', path: protocol, host: 'workbench.example.test', auth: 'Bearer fixture', driver: 'contractor',
+    kind: 'runner', path: protocol, host: 'workbench.example.test', auth: 'Bearer fixture', driver: 'contractor', diagnostic: 'codex-login',
   });
   assert.equal((await fetch(base + protocol, { method: 'POST', headers: { ...headers, cookie: 'session=fixture', origin }, body: '{}' })).status, 403);
   assert.equal((await fetch(base + protocol)).status, 404);

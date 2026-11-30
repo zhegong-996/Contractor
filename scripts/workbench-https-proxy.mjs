@@ -26,7 +26,7 @@ const machinePaths = /^\/api\/runner\/(?:enroll|enroll-status|pair|work|started|
 const confirmationPath = /^\/runner\/connect\/[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 const shellFiles = new Set(['/', '/favicon.ico', '/licenses/components', '/licenses/browser-dependencies']);
 const webHeaders = ['cookie', 'content-type', 'content-length', 'origin', 'accept', 'user-agent', 'range'];
-const machineHeaders = ['authorization', 'content-type', 'content-length', 'x-contractor-execution'];
+const machineHeaders = ['authorization', 'content-type', 'content-length', 'x-contractor-execution', 'x-contractor-runner-health'];
 const reject = (res, status) => res.writeHead(status, { 'cache-control': 'no-store' }).end();
 
 // This listener sits behind TLS. Upstream browser requests use the configured public origin.

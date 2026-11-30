@@ -53,6 +53,7 @@ export type Session = { signedIn: boolean; recoveryUrl?: string; imLogin?: Retur
   org?: { id: string; name: string } | null };
 export type { GitHubConnection } from '../../src/workbench/github-intake.ts';
 export type MemoryRow = ReturnType<Collaboration['memoryHome']>[number];
+export type KnowledgeAcceptanceRules = ReturnType<Collaboration['knowledgeAcceptanceRules']>;
 export type MemoryUse = ReturnType<Collaboration['memoryUses']>[number];
 export type RecallHit = Awaited<ReturnType<Collaboration['recallMemory']>>[number];
 
