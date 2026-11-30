@@ -65,9 +65,9 @@ export const mayKeepStale = (error: Error | null) => error instanceof ApiError ?
 
 const wait = (ms: number, signal?: AbortSignal | null) => new Promise<void>((resolve, reject) => {
   if (signal?.aborted) return reject(new DOMException('Aborted', 'AbortError'));
-  const timer = window.setTimeout(resolve, ms);
+  const timer = globalThis.setTimeout(resolve, ms);
   signal?.addEventListener('abort', () => {
-    window.clearTimeout(timer);
+    globalThis.clearTimeout(timer);
     reject(new DOMException('Aborted', 'AbortError'));
   }, { once: true });
 });
@@ -76,19 +76,67 @@ function networkError(error: unknown) {
   return error instanceof TypeError;
 }
 
+function requestTimeoutError(ms: number) {
+  return new DOMException(`Request timed out after ${ms} ms`, 'TimeoutError');
+}
+
+async function fetchAttempt(
+  input: RequestInfo | URL,
+  init: RequestInit,
+  fetcher: typeof fetch,
+  timeoutMs: number,
+) {
+  if (init.signal?.aborted) throw new DOMException('Aborted', 'AbortError');
+
+  const controller = new AbortController();
+  let timer: ReturnType<typeof globalThis.setTimeout> | undefined;
+  let abortFromCaller: (() => void) | undefined;
+  const pending: Promise<Response>[] = [
+    fetcher(input, { ...init, signal: controller.signal }),
+  ];
+
+  if (init.signal) {
+    pending.push(new Promise<Response>((_, reject) => {
+      abortFromCaller = () => {
+        controller.abort(init.signal?.reason);
+        reject(new DOMException('Aborted', 'AbortError'));
+      };
+      init.signal!.addEventListener('abort', abortFromCaller, { once: true });
+    }));
+  }
+
+  if (timeoutMs > 0) {
+    pending.push(new Promise<Response>((_, reject) => {
+      timer = globalThis.setTimeout(() => {
+        controller.abort();
+        reject(requestTimeoutError(timeoutMs));
+      }, timeoutMs);
+    }));
+  }
+
+  try {
+    return await Promise.race(pending);
+  } finally {
+    if (timer !== undefined) globalThis.clearTimeout(timer);
+    if (abortFromCaller) init.signal?.removeEventListener('abort', abortFromCaller);
+  }
+}
+
 export async function fetchWithNetworkRetry(
   input: RequestInfo | URL,
   init: RequestInit,
   retries: number,
   fetcher: typeof fetch = fetch,
   sleeper: (ms: number, signal?: AbortSignal | null) => Promise<void> = wait,
+  timeoutMs = 0,
 ) {
   for (let attempt = 0; ; attempt += 1) {
     try {
-      const response = await fetcher(input, init);
+      const response = await fetchAttempt(input, init, fetcher, timeoutMs);
       if (![408, 502, 503, 504].includes(response.status) || attempt >= retries) return response;
     } catch (error) {
-      if (init.signal?.aborted || !networkError(error) || attempt >= retries) throw error;
+      const timedOut = error instanceof DOMException && error.name === 'TimeoutError';
+      if (init.signal?.aborted || (!networkError(error) && !timedOut) || attempt >= retries) throw error;
     }
     await sleeper(200 * (attempt + 1) ** 2, init.signal);
   }
@@ -99,13 +147,14 @@ export const safelyRepeatableRequest = (route: string, data: unknown) =>
   || !!data && typeof data === 'object' && typeof (data as { nonce?: unknown }).nonce === 'string';
 
 export async function api<T = { ok: boolean }>(route: string, data?: unknown, signal?: AbortSignal): Promise<T> {
+  const repeatable = safelyRepeatableRequest(route, data);
   const response = await fetchWithNetworkRetry('/api/' + route, {
     signal,
     cache: 'no-store',
     ...(data === undefined ? {} : {
       method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(data),
     }),
-  }, safelyRepeatableRequest(route, data) ? 2 : 0);
+  }, repeatable ? 2 : 0, fetch, wait, repeatable ? 6000 : 0);
   if (response.status === 401 && route !== 'login') window.dispatchEvent(new Event('contractor-session-expired'));
   const payload = await response.json().catch(error => {
     if (signal?.aborted) throw error;
