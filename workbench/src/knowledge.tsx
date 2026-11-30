@@ -1,6 +1,6 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import { ArrowLeft, ArrowRight, BookOpen, Check, FilePlus2, History, Import, LockKeyhole, Network, PencilLine, Plus, XCircle } from 'lucide-react';
-import { api, readable, useData, type Imported, type Knowledge, type MemoryRow, type MemoryUse, type ProjectKnowledgeAccess, type ReadableKnowledge, type RecallHit } from './api.ts';
+import { api, readable, useData, type Imported, type Knowledge, type KnowledgeAcceptanceRules, type MemoryRow, type MemoryUse, type ProjectKnowledgeAccess, type ReadableKnowledge, type RecallHit } from './api.ts';
 import { AcceptedEvidence } from './accepted-evidence.tsx';
 import { KnowledgeRelations } from './knowledge-relations.tsx';
 import { go, routeFor, runRoute, type PageProps } from './navigation.ts';
@@ -184,6 +184,7 @@ function KnowledgeDetail({ entry, project, workspace, openTask, route }: PagePro
         <h2>适用条件</h2><Markdown text={full.conditions} />
       </section>}
       {full && <div className="knowledge-body"><Markdown text={full.body} /></div>}
+      {full?.acceptedSource?.product?.cases.length ? <AcceptanceRules entry={full} project={project.id} /> : null}
       {(source || full?.ticket || full?.replaces || full?.retirement || !!full?.provenance?.length) && <Section title="来源与版本">
         {source && <div className="record-row"><Source channel={source.path ? 'github' : 'feishu-doc'} />
           <Ext href={source.url}>{source.path ?? '原始文档'}</Ext><code title={source.revision}>源版本 {short(source.revision, 12)}</code></div>}
@@ -251,6 +252,31 @@ function KnowledgeDetail({ entry, project, workspace, openTask, route }: PagePro
       </form>
     </Modal>}
   </div>;
+}
+
+function AcceptanceRules({ entry, project }: { entry: ReadableKnowledge; project: string }) {
+  const rules = useData<KnowledgeAcceptanceRules>('knowledge/' + entry.id + '/acceptance-rules?revision=' + entry.revision);
+  const count = rules.data?.filter(rule => rule.update).length ?? 0;
+  const verification = (revision: string, key?: string) => routeFor(project, 'work', entry.ticket, 'verification')
+    + '&' + new URLSearchParams({ revision, ...(key && { case: key }) });
+  if (!rules.error && rules.data?.length === 0) return null;
+  return <Section title="验收规则" action={count > 0 && <Pill tone="amber">{count} 条待复核</Pill>}>
+    {rules.error ? <Failure error={rules.error} retry={() => void rules.refetch()} /> : !rules.data ? <Loading />
+      : <div className="detail-stack">{rules.data.map(rule => <details className="revision-note" key={rule.key}>
+        <summary><strong>{rule.title}</strong>{rule.update && <> <Pill tone="amber">待复核</Pill></>}</summary>
+        <p>{rule.expectation}</p>
+        {rule.evidence && <p className="muted-text">{rule.evidence}</p>}
+        <a className="text-button" href={verification(rule.source.revision, rule.key)}>第 {rule.source.version} 版核对记录 <ArrowRight size={14} /></a>
+        {rule.update && <div className="condition">
+          <h3>{rule.update.title ? '新版依据' : '新版已移除此项'}</h3>
+          {rule.update.title && rule.update.title !== rule.title && <p>{rule.update.title}</p>}
+          {rule.update.expectation && <p>{rule.update.expectation}</p>}
+          {rule.update.evidence && <p className="muted-text">{rule.update.evidence}</p>}
+          <a className="text-button" href={verification(rule.update.revision, rule.update.key)}>
+            第 {rule.update.version} 版核对记录 <ArrowRight size={14} /></a>
+        </div>}
+      </details>)}</div>}
+  </Section>;
 }
 
 function MemoryUseHistory({ project, id }: { project: string; id: string }) {

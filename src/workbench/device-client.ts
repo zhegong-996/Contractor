@@ -3,7 +3,7 @@ import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import { z } from 'zod';
-import type { WorkerFactory, WorkerHub } from './execution/protocol.ts';
+import type { WorkerDiagnostic, WorkerFactory, WorkerHub } from './execution/protocol.ts';
 import { parseResult } from './execution/protocol.ts';
 import { requirePersistentStateDir, runtime } from '../config.ts';
 import { trackWorkerProcesses } from './worker-process.ts';
@@ -25,11 +25,11 @@ const credentials = z.union([
 ]);
 const argv = process.argv.slice(2);
 
-async function request<T>(endpoint: string, action: string, data: unknown, token?: string, remote = false, driver?: 'contractor'): Promise<T> {
+async function request<T>(endpoint: string, action: string, data: unknown, token?: string, remote = false, driver?: 'contractor', diagnostic?: WorkerDiagnostic): Promise<T> {
   const response = await fetch(new URL('/api/runner/' + action, endpoint), {
     method: 'POST', signal: AbortSignal.timeout(remote ? 6000 : 90000), redirect: 'error',
     headers: { 'content-type': 'application/json', ...(token ? { authorization: 'Bearer ' + token } : {}),
-      ...(driver && { 'x-contractor-execution': driver }) },
+      ...(driver && { 'x-contractor-execution': driver }), ...(diagnostic && { 'x-contractor-runner-health': diagnostic }) },
     body: JSON.stringify(data),
   });
   const result = await response.json();
@@ -94,7 +94,7 @@ if (argv[0] === 'pair' || argv[0] === 'pair-remote') {
       await legacy.configureDeviceWorker(home, profile);
       createWorker = legacy.createWorker;
     }
-    const send = <T>(action: string, data: unknown) => request<T>(endpoint, action, data, connection.token, remote, connection.driver);
+    const send = <T>(action: string, data: unknown, diagnostic?: WorkerDiagnostic) => request<T>(endpoint, action, data, connection.token, remote, connection.driver, diagnostic);
     const codex = profile?.engine === 'codex' || profile?.engine === 'acp' ? runtime('member-credentials', profile.owner, profile.execution!.credential + '.json')
       : independent?.engines.includes('codex') ? runtime('member-credentials', independent.owner, workerCredential + '.json') : undefined;
     const acpHold = runtime('devices', id, 'acp-model-hold.json');
@@ -119,9 +119,11 @@ if (argv[0] === 'pair' || argv[0] === 'pair-remote') {
           acpProbeAt = Date.now() + 30_000;
         }
         const unavailable = profile?.engine === 'acp' && (!acpReady || blockedIdentity === acpIdentity) || (engines ? engines.length === 0 : !!codex && !validCodex);
+        const diagnostic = codex && !sandboxReady ? 'codex-sandbox' : codex && !validCodex ? 'codex-login'
+          : profile?.engine === 'acp' && unavailable ? 'acp-unavailable' : undefined;
         // Heartbeats, cancellation and receipt delivery continue with zero new-work capacity.
         const answer = await send<{ job?: DeviceJob | null; cancel?: number[]; release?: ReleasedLease; deviceActive?: boolean }>(
-          'work', { ...data, ...(engines && { engines }), ...(unavailable && { capacity: false }) });
+          'work', { ...data, ...(engines && { engines }), ...(unavailable && { capacity: false }) }, diagnostic);
         const status = String(process.pid) + (answer.deviceActive === false || unavailable ? ':paused' : '');
         if (status !== announced) {
           await writeFile(ready, status, { mode: 0o600 });

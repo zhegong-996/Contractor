@@ -302,3 +302,7 @@ button.upload-row:focus-visible { outline: 2px solid var(--accent); outline-offs
   button.upload-row { transition: border-color var(--motion-state) var(--motion-enter), background-color var(--motion-state) var(--motion-enter); }
   button.upload-row:hover { border-color: var(--accent); background: var(--hover); }
 }
+
+.worker-device { border: 1px solid var(--line); padding: .55rem .75rem; border-radius: .6rem; min-width: 0; }
+.worker-recovery { margin-block-start: .25rem; color: var(--dim); font-size: .82rem; overflow-wrap: anywhere; }
+.worker-recovery p { margin: 0; }

@@ -3,7 +3,7 @@ import type { DatabaseSync } from 'node:sqlite';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { runtime } from '../config.ts';
-import type { Job } from './execution/protocol.ts';
+import type { Job, WorkerDiagnostic } from './execution/protocol.ts';
 import type { CodeBundle, CodeDelta } from './code-bundle.ts';
 import type { RunnerAgent } from './runner-profile.ts';
 import { enrollmentToken, type RunnerConnectInput, type RunnerWorker } from './runner-connection.ts';
@@ -12,7 +12,7 @@ type Binding = { owner: string; agent: string; projects: string[]; remote?: Runn
 type Enrollment = RunnerConnectInput & { expires: number; approved?: { actor: string; project?: string; agent?: string } };
 export type DeviceState = 'active' | 'suspended' | 'lost' | 'retired';
 export type Device = Binding & { id: string; name: string; active: boolean; state: DeviceState; lastSeen: number | null;
-  accepting?: boolean; readyEngines?: RunnerWorker['engines'] };
+  disconnected?: boolean; accepting?: boolean; running?: boolean; diagnostic?: WorkerDiagnostic | null; readyEngines?: RunnerWorker['engines'] };
 export type DeviceJob = Job & { remote?: { authority: string; code?: CodeBundle; profile?: RunnerAgent } };
 export const isRemoteDevice = (row?: Pick<Device, 'remote' | 'worker'>) => !!(row?.remote || row?.worker);
 export type ReleasedLease = { run: number; attempt: number; lease: string };
@@ -166,21 +166,21 @@ export class Devices {
       .run(JSON.stringify(projects), id);
   }
 
-  private connected(device: Device) {
-    return device.active && device.lastSeen !== null && this.now() - device.lastSeen < onlineWindow;
+  connected(device: Device) {
+    return !device.disconnected && device.lastSeen !== null && this.now() - device.lastSeen < onlineWindow;
   }
 
   online(device: Device) {
-    return this.connected(device) && device.accepting !== false;
+    return device.active && this.connected(device) && device.accepting !== false;
   }
 
   claimsPaused(device: Device) {
-    return this.connected(device) && device.accepting === false;
+    return device.active && this.connected(device) && device.accepting === false;
   }
 
-  heartbeat(id: string, online = true, accepting = true, engines?: RunnerWorker['engines']) {
-    this.db.prepare("UPDATE workbench_device SET seen=?,value=json_set(value,'$.accepting',json(?),'$.readyEngines',json(?)) WHERE id=?")
-      .run(online ? this.now() : null, JSON.stringify(accepting), JSON.stringify(engines ?? []), id);
+  heartbeat(id: string, online = true, accepting = true, engines?: RunnerWorker['engines'], running = false, diagnostic?: WorkerDiagnostic) {
+    this.db.prepare("UPDATE workbench_device SET seen=COALESCE(?,seen),value=json_set(value,'$.disconnected',json(?),'$.accepting',json(?),'$.readyEngines',json(?),'$.running',json(?),'$.diagnostic',json(?)) WHERE id=?")
+      .run(online ? this.now() : null, JSON.stringify(!online), JSON.stringify(accepting), JSON.stringify(engines ?? []), JSON.stringify(running), JSON.stringify(diagnostic ?? null), id);
   }
 
   active(id: string, active: boolean) {

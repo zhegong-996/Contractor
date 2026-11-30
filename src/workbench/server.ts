@@ -49,6 +49,7 @@ import { configuredEnv, formerName } from './compatibility.ts';
 import { PluginHost } from './capabilities.ts';
 import { platformPlugins } from './platform-plugins.ts';
 import { ticketListStates } from './ticket-list-state.ts';
+import { workerDiagnostics } from './execution/protocol.ts';
 import { projectTemplateSchema } from './project-templates.ts';
 
 const stateDir = requirePersistentStateDir(process.env.COLLAB_STATE_DIR, '独立工作台');
@@ -232,7 +233,9 @@ async function serve(release: () => void) {
     if (action === 'work') {
       const input = z.object({ claim: nonce, wait: z.number().min(0).max(50), capacity: z.boolean(),
         running: z.array(z.number().int().positive()).max(1), engines: z.array(z.enum(['codex', 'claude', 'acp'])).max(3).optional() }).strict().parse(native);
-      json(res, 200, await work.deviceWork(token, input, remote));
+      const reported = req.headers['x-contractor-runner-health'];
+      const diagnostic = workerDiagnostics.find(code => code === reported);
+      json(res, 200, await work.deviceWork(token, { ...input, diagnostic }, remote));
     } else if (action === 'started' || action === 'result') {
       const input = z.object({ run: z.number().int().positive(), lease: z.string().min(1).max(500), value: z.unknown(),
         stop: z.object({ attempt: z.number().int().positive(), state: z.enum(['exited', 'not-launched']),
@@ -999,6 +1002,8 @@ async function serve(release: () => void) {
         const input = settingsRoutes.changeAccess.parse(await body(req));
         work.changeAccess(actor, item, reference, input.state, input.hours);
       }
+      else if (get && view === 'knowledge' && item && action === 'acceptance-rules')
+        output = work.knowledgeAcceptanceRules(actor, item, knowledgeRevision.parse(url.searchParams.get('revision')));
       else if (get && view === 'knowledge' && item) output = work.browse(actor, item, (url.searchParams.get('q') ?? '').slice(0, 300),
         url.searchParams.get('history') === '1');
       else if (post && view === 'knowledge' && action === 'publish') {

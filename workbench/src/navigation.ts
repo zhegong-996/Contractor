@@ -6,7 +6,7 @@ export type View = keyof typeof titles;
 export type GlobalView = 'platform' | 'account';
 type ConversationOrigin = { project: string; item?: string; tab?: string; reply?: string };
 export type Route = { project: string; view: View; item?: string; tab?: string; run?: number; attempt?: number; revision?: string;
-  reply?: string; participant?: string; global?: GlobalView; conversationOrigin?: ConversationOrigin;
+  verificationCase?: string; reply?: string; participant?: string; global?: GlobalView; conversationOrigin?: ConversationOrigin;
   personalChat?: true; workTopic?: string; projectWork?: boolean; myWork?: boolean; inboxOrigin?: string; decision?: string; reviewRevision?: string; returnTo?: string;
   consultation?: { ticket: string; revision: string } };
 export type TaskPreset = {
@@ -100,6 +100,7 @@ export function useRoute(): Route {
       ...(view === 'work' && {
         workTopic: token('topic', /^[\w-]{1,80}$/), projectWork: params.get('scope') === 'project', myWork: params.get('scope') === 'mine',
         inboxOrigin: token('fromInbox', /^[\w-]{1,80}$/), decision: token('decision', /^[a-f0-9]{32}$/),
+        verificationCase: token('case', /^(browser|manual):[a-z][a-z0-9-]{0,47}$/),
         reviewRevision: token('review', /^[a-f0-9]{64}$/),
       }),
       ...(consultation && { consultation: { ticket: consultation[1]!, revision: consultation[2]! } }) };

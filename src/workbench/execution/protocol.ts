@@ -47,7 +47,9 @@ export type Job = {
   };
 };
 
-export type WorkRequest = { claim: string; running: number[]; wait: number; capacity: boolean; engines?: ('codex' | 'claude' | 'acp')[] };
+export const workerDiagnostics = ['codex-login', 'codex-sandbox', 'acp-unavailable'] as const;
+export type WorkerDiagnostic = typeof workerDiagnostics[number];
+export type WorkRequest = { claim: string; running: number[]; wait: number; capacity: boolean; engines?: ('codex' | 'claude' | 'acp')[]; diagnostic?: WorkerDiagnostic };
 export type Started = { session: string; link?: string };
 export type WorkerHub = {
   work(request: WorkRequest): Promise<{ job?: Job | null; cancel?: number[] }>;

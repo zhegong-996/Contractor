@@ -12,6 +12,7 @@ import { handingOff, openHandoffs } from './handoffs.ts';
 import { ModelRouteError, openModelRouting, workModelPurpose } from './model-routing.ts';
 import { openAgentDirectory } from './agent-directory.ts';
 import { loadProjectDirectory, projectDirectory } from './project-directory.ts';
+import { acceptanceRules } from './acceptance-rules.ts';
 import { knowledgeGraph } from './knowledge-graph.ts';
 import { Delegations, delegationProposal, type Delegation } from './delegations.ts';
 import { mkdir } from 'node:fs/promises';
@@ -1086,7 +1087,7 @@ export async function openCollaboration(config: Settings, auth: ConsoleAuth, sen
       if (!(error instanceof WorkbenchError)) throw error;
       issues.push({ kind: 'device', reason: error.message });
     }
-    if (device && !deviceReady(device, agent.id)) issues.push({ kind: 'device', reason: '选定设备离线、暂停接单或对应引擎未就绪。' });
+    const waitingForDevice = device && !deviceReady(device, agent.id);
     const capability = executionCapabilities(agent);
     if (capability.reason) issues.push({ kind: 'agent', reason: capability.reason });
     try { assembleWorkerHarness(project, agent, actor); }
@@ -1124,7 +1125,7 @@ export async function openCollaboration(config: Settings, auth: ConsoleAuth, sen
     const pointIssue = !budgetIssue && points.admit(scopes, quote, true);
     if (pointIssue) issues.push({ kind: 'quota', reason: pointIssue });
     if (!mayStart(projectFor(id, actor), actor)) throw new WorkbenchError('项目权限已变化。', 403);
-    return { checkedAt, state: issues.length ? 'blocked' as const : 'ready' as const, issues,
+    return { checkedAt, state: issues.length ? 'blocked' as const : waitingForDevice ? 'waiting-device' as const : 'ready' as const, issues,
       agent: { id: agent.id, name: agent.title, owner: agent.owner }, model, modelCatalogAt, provider,
       device: device ? { id: device.id, name: device.name } : capability.available && !capability.remote && !issues.some(issue => issue.kind === 'device')
         ? { name: '工作台运行时' } : undefined,
@@ -5713,6 +5714,9 @@ export async function openCollaboration(config: Settings, auth: ConsoleAuth, sen
         independent: !!device.worker, scopeEditable: !!device.worker || !!device.remote,
         scopeProjects: scopeProjects(device),
         state: device.state, online: devices.online(device), claimsPaused: devices.claimsPaused(device),
+        connected: devices.connected(device), lastSeen: device.lastSeen,
+        running: devices.connected(device) && !!device.running,
+        diagnostic: devices.connected(device) ? device.diagnostic ?? undefined : undefined,
         projects: device.projects.filter(id => projects.some(project => project.id === id)), revision: digest(device.projects) })) };
   }
 
@@ -6959,6 +6963,23 @@ export async function openCollaboration(config: Settings, auth: ConsoleAuth, sen
         if (!input.replaces && input.visibility === 'restricted' && directory) knowledge.setDirectory(entry, directory);
         return entry.id;
       });
+    },
+    knowledgeAcceptanceRules(actor: string, id: string, revision: string) {
+      const entry = knowledge.get(id, revision);
+      if (!entry?.ticket || !canReadEntry(entry, actor)) throw new WorkbenchError('找不到可查看的验收知识。', 404);
+      const accepted = acceptedProductReview(entry);
+      if (!accepted?.product?.ready) return [];
+      const ticket = detail(actor, entry.ticket);
+      const original = ticket.versions.find(row => row.revision === accepted.revision);
+      if (original?.text === undefined) return [];
+      const baseline = original.reviews.find(row => row.kind === 'accepted')?.product;
+      if (!baseline) return [];
+      const newest = ticket.versions.reduce<typeof original>((latest, row) =>
+        row.reviews.some(review => review.kind === 'accepted') && (!latest || row.version > latest.version) ? row : latest, original);
+      const newer = newest && newest.version > original.version && newest.text !== undefined ? newest : undefined;
+      return acceptanceRules({ revision: original.revision, version: original.version, cases: baseline.cases },
+        newer && { revision: newer.revision, version: newer.version,
+          cases: newer.reviews.find(row => row.kind === 'accepted')?.product?.cases ?? [] });
     },
     browse(actor: string, projectId: string, query: string, history = false) {
       const project = projectFor(projectId, actor);

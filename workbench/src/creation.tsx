@@ -214,7 +214,7 @@ export function Composer({ project, workspace, route, preset, close }: PageProps
       {readiness.error && <Failure error={readiness.error} retry={() => void readiness.refetch()} />}
       {readiness.data && <div className="revision-note">
         <div className="inline-meta"><Pill tone={blocked ? 'amber' : readiness.data.state === 'ready' ? 'green' : 'neutral'}>
-          {readiness.data.state === 'ready' ? '派工条件已核对' : blocked ? '当前无法派工' : '待维护人确认派工'}</Pill>
+          {readiness.data.state === 'ready' ? '派工条件已核对' : blocked ? '当前无法派工' : readiness.data.state === 'waiting-device' ? '设备就绪后接单' : '待维护人确认派工'}</Pill>
           {'agent' in readiness.data && <><span>{readiness.data.agent?.name}</span><span>{readiness.data.model ?? '默认模型'}</span>
             {readiness.data.device && <span>{readiness.data.device.name}</span>}
             {readiness.data.estimate !== undefined && <span>预计预留 {readiness.data.estimate} 积分</span>}</>}
