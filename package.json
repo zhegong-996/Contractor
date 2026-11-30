@@ -13,6 +13,8 @@
     "service:feishu": "node --import tsx src/workbench/feishu-ingress-service.ts",
     "service:knowledge": "node --import tsx src/workbench/octop-index-service.ts",
     "runner": "node --import tsx src/workbench/device-client.ts",
+    "watchdog:public": "node --import tsx scripts/public-ingress-watchdog.ts",
+    "reconcile:prelaunch": "node --import tsx scripts/reconcile-prelaunch-charges.ts",
     "ledger": "node --import tsx scripts/ledger.mjs",
     "package:runner": "node scripts/package-runner.mjs",
     "package:source": "node scripts/package-source.mjs",

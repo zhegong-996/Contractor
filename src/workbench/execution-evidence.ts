@@ -25,12 +25,19 @@ export type UsageReceipt = ExecutionActor & {
   run: number; attempt: number; project: string;
   outcome: string; usage?: Usage;
   usageCoverage?: 'partial';
+  notLaunched?: true;
   modelReceipt?: Awaited<ReturnType<typeof modelReceipt>>;
-  billing?: { status: 'reported' | 'unreported'; amount: number | null; currency: 'USD'; source: 'native-cli' };
+  billing?: { status: 'reported' | 'unreported' | 'not-launched'; amount: number | null; currency: 'USD'; source: 'native-cli' | 'contractor-reconciliation' };
 };
 
-export function unpricedAttempts(attempts: number[], receipts: Pick<UsageReceipt, 'attempt' | 'usage'>[], activeAttempt?: number) {
-  return receipts.filter(receipt => receipt.usage?.cost === undefined).length
+export function unpricedAttempts(
+  attempts: number[],
+  receipts: Pick<UsageReceipt, 'attempt' | 'usage' | 'notLaunched' | 'billing'>[],
+  activeAttempt?: number,
+) {
+  const unstarted = (receipt: Pick<UsageReceipt, 'notLaunched' | 'billing'>) =>
+    receipt.notLaunched === true || receipt.billing?.status === 'not-launched';
+  return receipts.filter(receipt => !unstarted(receipt) && receipt.usage?.cost === undefined).length
     + attempts.filter(attempt => attempt !== activeAttempt && !receipts.some(receipt => receipt.attempt === attempt)).length;
 }
 
@@ -90,7 +97,8 @@ export class ExecutionEvidence {
     // A duplicate native result must not book another charge or replace an unknown price with a guess.
     this.db.prepare('INSERT OR IGNORE INTO workbench_usage_receipt VALUES (?,?,?,?)')
       .run(receipt.run, receipt.attempt, receipt.project, JSON.stringify({ ...receipt, billing: {
-        status: receipt.usage?.cost === undefined ? 'unreported' : 'reported', amount: receipt.usage?.cost ?? null,
+        status: receipt.notLaunched ? 'not-launched' : receipt.usage?.cost === undefined ? 'unreported' : 'reported',
+        amount: receipt.notLaunched ? 0 : receipt.usage?.cost ?? null,
         currency: 'USD', source: 'native-cli',
       } }));
   }

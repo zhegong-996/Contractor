@@ -14,7 +14,9 @@ const ask = z.object({ title: prose(200), text: prose(4000), options: z.array(pr
 const timer = z.object({ key: prose(100), at: z.iso.datetime({ offset: true }).optional(), about: prose(4000).optional(),
   cancel: z.literal(true).optional() }).strict().refine(row => row.cancel ? !row.at : !!row.at && !!row.about);
 const result = z.object({ outcome: z.enum(['done', 'nothing', 'failed', 'cancelled']),
-  summary: bounded(500).optional(), error: bounded(500).optional(), session: bounded(500).optional(), usage: usage.optional(),
+  summary: bounded(500).optional(), error: bounded(500).optional(), retryable: z.boolean().optional(),
+  notLaunched: z.boolean().optional(),
+  session: bounded(500).optional(), usage: usage.optional(),
   ask: z.array(ask).max(5).optional(), notice: z.array(z.object({ title: prose(200), text: prose(4000), key: bounded(100).optional() }).strict()).max(10).optional(),
   resolve: z.array(z.object({ card: z.number().int().positive(), reason: prose(1000) }).strict()).max(50).optional(),
   later: z.array(timer).max(10).optional(), events: z.array(event).max(100).optional() }).strict();
@@ -62,7 +64,7 @@ export type WorkerFactory = (options: { hub: WorkerHub; name: string; capacity?:
 
 export type Turn = { prompt: string; session: string; resume: string | null; cwd: string; model?: string; effort?: string;
   access?: string; command?: string[]; contextFile: string; folder: string };
-export type Reading = { text?: string; error?: string; started?: boolean; session?: string; usage?: Usage;
+export type Reading = { text?: string; error?: string; retryable?: boolean; notLaunched?: boolean; started?: boolean; session?: string; usage?: Usage;
   sessionUsage?: Usage; finished?: boolean };
 export type Adapter = { command(turn: Turn): string[]; read(stdout: string, code: number | null, stderr?: string): Reading;
   link?(session: string, cwd: string): string; sessionUsage?(session: string, cwd: string): Usage | undefined };

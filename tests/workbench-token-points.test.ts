@@ -63,6 +63,9 @@ test('积分按实际 Token 和冻结倍率扣减，预留拦住低倍率和其�
     const [, , unreported, unlaunched] = points.receipts('store');
     assert.deepEqual([unreported?.charged, unreported?.outstanding, unreported?.state], [null, 0.25, 'unreported']);
     assert.deepEqual([unlaunched?.charged, unlaunched?.outstanding, unlaunched?.state], [0, 0, 'not-launched']);
+    points.releaseUnstarted(4, 1);
+    assert.deepEqual([points.receipts('store').at(-1)?.charged, points.receipts('store').at(-1)?.outstanding,
+      points.receipts('store').at(-1)?.state], [0, 0, 'not-launched'], '释放未启动预留可安全重放');
   } finally { db.close(); }
 });
 

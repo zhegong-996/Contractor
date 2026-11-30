@@ -53,11 +53,14 @@ function promptFor(job: Job, context: string) {
     + '"events":[{"id":"稳定标识","type":"成果类型","detail":"完整正文"}]}'].filter(Boolean).join('\n\n');
 }
 
-function report(reading: Reading, reason?: Entry['stopReason']): Result {
-  const evidence = { ...(reading.session && { session: reading.session }), ...(reading.usage && { usage: reading.usage }) };
+export function report(reading: Reading, reason?: Entry['stopReason']): Result {
+  const evidence = { ...(reading.session && { session: reading.session }),
+    ...(reading.usage && { usage: reading.usage }), ...(reading.retryable === false && { retryable: false }),
+    ...(reading.notLaunched && { notLaunched: true }) };
   if (reason === 'cancelled') return { outcome: 'cancelled', summary: '已停止', ...evidence };
   if (reason === 'timeout') return { outcome: 'failed', error: '超过本轮执行时间并已停止', ...evidence };
-  if (reading.error || !reading.text?.trim()) return { outcome: 'failed', error: '没有完整执行结果，请检查执行机', ...evidence };
+  if (reading.error || !reading.text?.trim()) return { outcome: 'failed',
+    error: reading.error?.trim().slice(0, 500) || '没有完整执行结果，请检查执行机', ...evidence };
   const blocks = [...reading.text.matchAll(/^\s*```(?:agent-autoloop|contractor)[ \t]*\r?\n([\s\S]*?)^\s*```[ \t]*$/gm)];
   const summary = (reading.text.split(/\r?\n/).find(line => line.trim()) ?? '').replace(/^[#>*\s]+/, '').replaceAll('**', '').trim().slice(0, 480);
   const first = summary.match(/^(没跑成|FAILED|没事可做|NOTHING)[:：\s]*(.*)$/);

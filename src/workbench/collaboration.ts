@@ -2744,6 +2744,16 @@ export async function openCollaboration(config: Settings, auth: ConsoleAuth, sen
     });
   }
 
+  function settleUnstarted(job: Job, id: string, summary: string) {
+    store.atomic(() => {
+      budgets.settle(job.run, job.attempt, 'cancelled');
+      points.releaseUnstarted(job.run, job.attempt);
+      const device = devices.leasedTo(job.run, job.attempt);
+      if (device) devices.clear(device, job.run, job.attempt);
+      if (id) audit(id, 'run.not-launched', { run: job.run, attempt: job.attempt, summary });
+    });
+  }
+
   const handoffs = openHandoffs({ store, engine, hub, devices, knowledge, octop, receiptJournal, delegations, projectById, agentById }, {
     workOf, saveWork, ticketFor, audit, runsFor, activeLane, cardsFor, isActive, version, selectAgent, selectDevice, deviceAllowed,
     mayTakeDuty(work, agent) {
@@ -2755,7 +2765,7 @@ export async function openCollaboration(config: Settings, auth: ConsoleAuth, sen
       return true;
     },
     maintain, mayStart, mandateCurrent: ticket => policy().revalidate(ticket.mandate), developmentAuthorized, authorizesDevelopment,
-    askDevelopment, requestAccess, needed, accessReader, ingest, askHuman, clearExecutionDecisions, reportBlocked,
+    askDevelopment, requestAccess, needed, accessReader, ingest, askHuman, clearExecutionDecisions, reportBlocked, settleUnstarted,
     outputFor, readableOutput: id => readableOutput(id), manifestFor, childResultsUsable, recoverDelegations, requestReviewAccess,
   });
   const { renewExecutionAccess, confirmOldStop, cancelUnstarted, handoff, resume } = handoffs;
@@ -2837,19 +2847,21 @@ export async function openCollaboration(config: Settings, auth: ConsoleAuth, sen
     return device ? deviceHome(device, config.executionRuntime) : executionHome;
   };
   function settleRun(ticket: string, run: number, attempt: number, outcome: string, usage: Usage | undefined,
-    manifest: Assembled | undefined, reported: Awaited<ReturnType<typeof modelReceipt>>, stop?: ReceiptDraft['stop']) {
+    manifest: Assembled | undefined, reported: Awaited<ReturnType<typeof modelReceipt>>, stop?: ReceiptDraft['stop'],
+    notLaunched = false) {
     store.atomic(() => {
       budgets.settle(run, attempt, outcome, usage);
       if (manifest?.actor) points.settle(run, attempt, manifest.actor.engine,
         pointUsage(manifest.actor.engine, usage, reported), stop?.usageCoverage === 'partial' || outcome === 'failed' || outcome === 'cancelled',
-        stop?.state === 'not-launched');
+        notLaunched || stop?.state === 'not-launched');
       const device = devices.leasedTo(run, attempt);
       if (device) {
         devices.clear(device, run, attempt);
         closeDecision('blocked', deviceRecoverySubject(device, run, attempt));
       }
       if (manifest?.actor) executionEvidence.recordUsage({ run, attempt, project: workOf(ticket)!.project,
-        ...manifest.actor, model: manifest.model, isolation: manifest.isolation, modelReceipt: reported, outcome, usage, usageCoverage: stop?.usageCoverage });
+        ...manifest.actor, model: manifest.model, isolation: manifest.isolation, modelReceipt: reported, outcome, usage,
+        usageCoverage: stop?.usageCoverage, ...((notLaunched || stop?.state === 'not-launched') && { notLaunched: true as const }) });
     });
   }
 
@@ -2861,13 +2873,14 @@ export async function openCollaboration(config: Settings, auth: ConsoleAuth, sen
         const execution = executionEvidence.snapshot(run, attempt);
         if (execution) {
           points.settle(run, attempt, execution.actor.engine, pointUsage(execution.actor.engine, usage, model),
-            outcome.outcome === 'failed' || outcome.outcome === 'cancelled');
+            outcome.outcome === 'failed' || outcome.outcome === 'cancelled', outcome.notLaunched === true);
           executionEvidence.recordUsage({ run, attempt, project: discussion.project, ...execution.actor,
             modelReceipt: model, outcome: outcome.outcome, usage });
         }
         applyDiscussionReceipt(run, attempt, discussion);
       } else {
-        settleRun(ticketOfLane(draft.lane), run, attempt, outcome.outcome, usage, manifestFor(run, attempt), model, draft.stop);
+        settleRun(ticketOfLane(draft.lane), run, attempt, outcome.outcome, usage, manifestFor(run, attempt), model, draft.stop,
+          outcome.notLaunched === true);
         mirror(run);
       }
       receiptJournal.complete(draft, answer);
@@ -3431,6 +3444,7 @@ export async function openCollaboration(config: Settings, auth: ConsoleAuth, sen
     const total = { input: 0, output: 0, cost: 0, reported: 0, unpriced: 0 };
     total.unpriced = missing;
     for (const receipt of receipts) {
+      if (receipt.billing?.status === 'not-launched') continue;
       total.input += receipt.usage?.input ?? 0;
       total.output += receipt.usage?.output ?? 0;
       if (receipt.usage?.cost === undefined) total.unpriced++;

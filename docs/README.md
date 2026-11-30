@@ -44,6 +44,7 @@
 | 文档 | 用途 |
 | --- | --- |
 | [调度器迁移与回滚](RUNTIME-MIGRATION.md) | Contractor 调度器、AutoLoop 兼容状态和离线迁移 |
+| [公网入口巡检与恢复](PUBLIC-INGRESS.md) | 区分应用故障与公网边缘超时，安全恢复固定隧道 |
 | [实现来源与第三方许可](SOURCES.md) | 上游代码、适配组件、npm 依赖和制品边界 |
 | [第三方声明](../THIRD_PARTY_NOTICES.md) | 随源码和构建产物保留的许可证 |
 | [产品背景](../PRODUCT.md) | 产品目标、约束和设计原则 |

@@ -3,8 +3,9 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import { codexAttemptUsage } from '../src/workbench/execution/cli.ts';
+import { codexAttemptUsage, readCodex } from '../src/workbench/execution/cli.ts';
 import { openScheduler, type ExecutionRule } from '../src/workbench/execution/scheduler.ts';
+import { report } from '../src/workbench/execution/worker.ts';
 
 const assignment: ExecutionRule = {
   source: 'contractor', type: 'assigned.review',
@@ -87,4 +88,42 @@ test('同一 Codex 会话继续执行时只结算相对启动基线的增量', (
   assert.deepEqual(codexAttemptUsage(reading, reading.session, baseline), { input: 58432, output: 1327, cached: 50944 });
   assert.equal(codexAttemptUsage(reading, reading.session), undefined);
   assert.deepEqual(codexAttemptUsage(reading, reading.session, { ...baseline, cached: 100_000 }), { input: 58432, output: 1327 });
+});
+
+test('Codex 账号额度耗尽时保留真实原因并标记为不可重试', () => {
+  const message = 'You’ve hit your usage limit. Visit https://chatgpt.com/settings/usage to purchase more credits or try again at Dec 2nd, 2026 8:38 AM.';
+  const reading = readCodex([
+    { type: 'thread.started', thread_id: 'codex-thread' },
+    { type: 'turn.started' },
+    { type: 'error', message },
+    { type: 'turn.failed', error: { message } },
+  ].map(row => JSON.stringify(row)).join('\n'), 1);
+  assert.equal(reading.error, message);
+  assert.equal(reading.retryable, false);
+  assert.equal(reading.notLaunched, true);
+  assert.deepEqual(report(reading), {
+    outcome: 'failed',
+    error: message,
+    retryable: false,
+    notLaunched: true,
+    session: 'codex-thread',
+  });
+});
+
+test('不可重试的失败保留原运行和单次尝试，不自动改排下一轮', t => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'contractor-terminal-failure-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const hub = openScheduler(path.join(dir, 'dispatch.sqlite'), [assignment]).hub;
+  t.after(() => hub.close());
+  hub.ingest(assignment.source, task('quota-message'));
+  const run = hub.claimNext('worker', 'claim-quota')!;
+  hub.finish(run.run, run.token, {
+    outcome: 'failed',
+    error: 'Codex 账号额度已用尽，请恢复额度后重试',
+    retryable: false,
+  });
+  assert.equal(hub.run(run.run)?.state, 'failed');
+  assert.equal(hub.run(run.run)?.attempts, 1);
+  assert.match(hub.run(run.run)?.summary ?? '', /额度已用尽/);
+  assert.equal(hub.claimNext('worker', 'claim-next'), null);
 });

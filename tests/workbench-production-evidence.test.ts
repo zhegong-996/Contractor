@@ -16,6 +16,15 @@ test('重试尚未装配时，上一尝试丢失的费用回执仍算未知', ()
     '新一轮报价不能补齐上一轮丢失的回执');
   assert.equal(unpricedAttempts([1, 2], [{ attempt: 1, usage: { input: 10 } }], 2), 1);
   assert.equal(unpricedAttempts([1], [], 1), 0, '当前正在执行的一轮在未返回前不虚记为历史缺价');
+  assert.equal(unpricedAttempts([1], [{
+    attempt: 1,
+    notLaunched: true,
+    billing: { status: 'not-launched', amount: 0, currency: 'USD', source: 'contractor-reconciliation' },
+  }]), 0, '确认未启动的运行不能继续显示为价格未知');
+  assert.equal(unpricedAttempts([1], [{
+    attempt: 1,
+    billing: { status: 'not-launched', amount: 0, currency: 'USD', source: 'native-cli' },
+  }]), 0, '只持久化了修账账单状态的旧回执也必须排除');
 });
 
 test('装配、知识授权与本机回执故障后的用量和成果补写', { timeout: 60000 }, async t => {
