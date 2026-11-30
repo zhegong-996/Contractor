@@ -41,6 +41,33 @@ test('公网网关超时会重试，成功响应覆盖前一次超时', async ()
   assert.equal(calls, 3);
 });
 
+test('TLS 握手悬挂会在单次请求超时后有限重试', async () => {
+  let calls = 0;
+  const response = await fetchWithNetworkRetry('/api/session', {}, 2, async (_input, init) => {
+    calls += 1;
+    if (calls === 1) return new Promise<Response>((_, reject) => {
+      init?.signal?.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')), { once: true });
+    });
+    return new Response('{"signedIn":true}', { status: 200 });
+  }, async () => undefined, 20);
+  assert.equal(response.status, 200);
+  assert.equal(calls, 2);
+});
+
+test('请求等待期间由调用方主动取消时立即停止且只调用一次', async () => {
+  const controller = new AbortController();
+  let calls = 0;
+  const request = fetchWithNetworkRetry('/api/session', { signal: controller.signal }, 2, async (_input, init) => {
+    calls += 1;
+    return new Promise<Response>((_, reject) => {
+      init?.signal?.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')), { once: true });
+    });
+  }, async () => undefined, 1_000);
+  controller.abort();
+  await assert.rejects(request, { name: 'AbortError' });
+  assert.equal(calls, 1);
+});
+
 test('只有读取、登录和带幂等 nonce 的操作可自动重试', () => {
   assert.equal(safelyRepeatableRequest('session', undefined), true);
   assert.equal(safelyRepeatableRequest('login', { username: 'member' }), true);
