@@ -1,5 +1,7 @@
 # Contractor · Super-agent 迁移
 
+> 此文记录当时版本的测试与评估。现行账号、消息与部署方式见[移动工作台](MOBILE.md)。
+
 Contractor 是独立的协作产品，包含团队工作台、项目、个人与专项 Agent、交付验收和授权知识库。迁移基于 GitHub `main` 的 `a44380604c9cfd1f67beb2701fceb2e3245a666b` 独立分支。设计输入是《Super-agent 项目详细解读》第 9 章、《Autoloop 项目详细解读》，以及玉伯关于每个人都有一个可被同事调用的 Agent 的访谈。
 
 ## 系统边界

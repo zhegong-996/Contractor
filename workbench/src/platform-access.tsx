@@ -6,7 +6,6 @@ import { Button } from './components/button.tsx';
 import { Input } from './components/input.tsx';
 import { SettingsDrawer } from './components/settings-drawer.tsx';
 import { Avatar, date, Empty, Failure, Field, Loading, Pill, SearchBox, Section, Segments, useActions, useStored } from './ui.tsx';
-import { imNames } from './im-login.tsx';
 
 export const roleLabel = {
   owner: '所有者', admin: '平台管理员', operator: '协作者', viewer: '只读',
@@ -16,14 +15,12 @@ export const roleLabel = {
 type Account = PlatformMembers['rows'][number];
 type Role = Account['role'];
 type MemberDialog = { kind: 'details' | 'role' | 'status' | 'sessions'; account: Account };
-type Approval = { kind: 'approve'; request: PlatformMembers['pending'][number] }
-  | { kind: 'approve-im' | 'reject-im'; request: PlatformMembers['imPending'][number] };
 type Capabilities = PlatformMembers['rolePermissions'][number]['capabilities'];
 const permissionRows = [
   { id: 'collaborate', label: '发起工单与参与协作', project: true },
   { id: 'createProject', label: '创建独立项目' },
-  { id: 'manageMembers', label: '审批开通与管理普通账号' },
-  { id: 'privilegedAccounts', label: '授予管理角色与配置登录渠道' },
+  { id: 'manageMembers', label: '邀请与管理普通账号' },
+  { id: 'privilegedAccounts', label: '授予管理角色' },
   { id: 'manageModels', label: '配置模型服务与查看运行状态' },
   { id: 'manageQuotas', label: '配置平台与个人积分' },
 ] as const satisfies readonly { id: keyof Capabilities; label: string; project?: true }[];
@@ -52,13 +49,11 @@ export function PlatformRoles() {
 export function AccountManagement({ actor }: { actor: string }) {
   const request = useData<PlatformMembers>('admin/members', 5000);
   const [selected, select] = useState<MemberDialog>();
-  const [approval, approve] = useState<Approval>();
-  const [view, setView] = useStored<'directory' | 'requests'>('platform-member-view', 'directory');
+  const [invite, setInvite] = useState<string>();
   const [filter, setFilter] = useStored('platform-member-filters', { search: '', role: '', status: '' });
   const [page, setPage] = useStored('platform-account-page', 1);
   const data = request.data;
   if (!data) return request.error ? <Failure error={request.error} retry={() => void request.refetch()} /> : <Loading />;
-  const pending = data.pending.length + data.imPending.length;
   const term = filter.search.trim().toLocaleLowerCase();
   const rows = data.rows.filter(row => (!filter.role || row.role === filter.role) && (!filter.status || row.enabled === (filter.status === 'enabled'))
     && (!term || [row.name, row.displayName, roleLabel[row.role]].some(value => value?.toLocaleLowerCase().includes(term))));
@@ -68,12 +63,9 @@ export function AccountManagement({ actor }: { actor: string }) {
   const reset = () => update({ search: '', role: '', status: '' });
   return <section className="admin-card" aria-label="平台成员管理">
     {request.error && <Failure error={request.error} retry={() => void request.refetch()} />}
-    <div className="admin-card-top"><Segments label="成员视图" items={[
-      ['directory', '账号列表 · ' + data.rows.length], ['requests', '开通申请 · ' + pending],
-    ]} value={view} onChange={setView} />
-      {view === 'directory' && <a className="text-button" href="#/platform?tab=roles"><ShieldCheck size={15} />角色权限对照</a>}
+    <div className="admin-card-top"><Button onClick={() => setInvite('')}>邀请成员</Button>
+      <a className="text-button" href="#/platform?tab=roles"><ShieldCheck size={15} />角色权限对照</a>
     </div>
-    {view === 'directory' ? <>
       <div className="admin-filters">
         <SearchBox label="搜索名称或账号" value={filter.search} onChange={search => update({ ...filter, search })} />
         <select aria-label="筛选平台角色" value={filter.role} onChange={event => update({ ...filter, role: event.target.value })}>
@@ -93,32 +85,18 @@ export function AccountManagement({ actor }: { actor: string }) {
             </div></th>
             <td><Pill tone={account.role === 'owner' || account.role === 'admin' ? 'blue' : 'neutral'}>{roleLabel[account.role]}</Pill></td>
             <td><Pill tone={account.enabled ? 'green' : 'neutral'}>{account.enabled ? '启用' : '停用'}</Pill></td>
-            <td><Button size="sm" variant="ghost" onClick={() => select({ kind: 'details', account })}>{account.mayManage ? '管理' : '查看'}</Button></td>
+            <td><Button size="sm" variant="ghost" onClick={() => select({ kind: 'details', account })}>{account.mayManage ? '管理' : '查看'}</Button>
+              {account.mayManage && account.enabled && (account.role === 'operator' || account.role === 'viewer') &&
+                <Button size="sm" variant="ghost" onClick={() => setInvite(account.name)}>重置密码</Button>}</td>
           </tr>)}</tbody>
         </table>
       </div> : <Empty title={data.rows.length ? '没有匹配的账号' : '暂无平台账号'} />}
       {rows.length > 10 && <Pagination className="workbench-pagination" size="small" current={currentPage} pageSize={10}
         total={rows.length} showSizeChanger={false} onChange={setPage} showTotal={total => '共 ' + total + ' 个账号'} />}
-    </> : <div className="opening-requests">
-      {data.imPending.map(row => <div className="access-row record-row" key={row.id}>
-        <Avatar value={row.displayName} /><div className="access-identity"><strong>{row.displayName}</strong>
-          <div className="inline-meta"><Pill tone="green">{imNames[row.provider]}身份已验证</Pill><time>{date(row.submittedAt)}</time></div>
-        </div><div className="actions">
-          <Button size="sm" variant="ghost" onClick={() => approve({ kind: 'reject-im', request: row })}>拒绝</Button>
-          <Button size="sm" onClick={() => approve({ kind: 'approve-im', request: row })}>审批</Button>
-        </div>
-      </div>)}
-      {data.pending.map(row => <div className="access-row record-row" key={row.id}>
-        <Avatar value={row.feishuName} /><div className="access-identity"><strong>{row.feishuName}</strong>
-          <div className="inline-meta"><span>{row.username}</span><Pill tone="green">企内飞书已验证</Pill></div></div>
-        <Button size="sm" onClick={() => approve({ kind: 'approve', request: row })}>审批</Button>
-      </div>)}
-      {!pending && <Empty title="暂无待审批申请" icon={<Clock3 size={22} />} />}
-    </div>}
     {selected && <MemberDrawer key={selected.account.name + ':' + selected.kind} selection={selected}
       account={data.rows.find(row => row.name === selected.account.name)} data={data} actor={actor}
       change={select} close={() => select(undefined)} />}
-    {approval && <ApprovalEditor approval={approval} data={data} close={() => approve(undefined)} />}
+    {invite !== undefined && <InviteEditor data={data} existing={invite} close={() => setInvite(undefined)} />}
   </section>;
 }
 
@@ -190,23 +168,30 @@ function MemberDrawer({ selection, account, data, actor, change, close }: {
   </SettingsDrawer>;
 }
 
-function ApprovalEditor({ approval, data, close }: { approval: Approval; data: PlatformMembers; close: () => void }) {
-  const reject = approval.kind === 'reject-im';
+function InviteEditor({ data, existing, close }: { data: PlatformMembers; existing: string; close: () => void }) {
   const { run } = useActions();
-  const [role, choose] = useState<Role>((data.roles.find(row => row.id === 'operator') ?? data.roles[0])?.id ?? 'viewer');
-  return <SettingsDrawer title={reject ? '拒绝开通申请' : '批准账号开通'} close={close}
-    submit={{ form: 'account-approval', label: reject ? '拒绝开通' : '批准开通', danger: reject }}>
-    <form className="form" id="account-approval" onSubmit={async event => {
+  const [role, choose] = useState<Role>('viewer');
+  const [result, setResult] = useState<{ url: string; name: string }>();
+  return <SettingsDrawer title={existing ? '重置密码 · ' + existing : '邀请成员'} close={close}
+    submit={result ? undefined : { form: 'invite-member', label: '生成一次性链接' }}>
+    {result ? <div className="form">
+      <p>仅交给账号 <strong>{result.name}</strong> 的持有人。链接 15 分钟内有效，使用一次、重新生成或服务重启后失效。</p>
+      <Input aria-label="一次性链接" readOnly value={result.url} onFocus={event => event.target.select()} />
+      <Button onClick={() => void run(async () => { await navigator.clipboard.writeText(result.url); return true; }, '链接已复制')}>复制链接</Button>
+    </div> : <form className="form" id="invite-member" onSubmit={async event => {
       event.preventDefault();
-      const id = part(approval.request.id);
-      const saved = await run(() => approval.kind === 'approve' ? api('admin/activation/' + id, { role })
-        : api('admin/im-registration/' + id, reject ? { action: 'reject' } : { action: 'approve', role }),
-      reject ? '已拒绝开通申请' : '已批准开通申请');
-      if (saved) close();
+      const name = existing || String(new FormData(event.currentTarget).get('username')).trim();
+      await run(async () => {
+        const item = await api<{ token: string }>('admin/members', existing ? { username: name } : { username: name, role });
+        setResult({ url: location.origin + '/#/activate/' + item.token, name });
+        return true;
+      });
     }}>
-      <strong>{approval.kind === 'approve' ? approval.request.feishuName + ' · ' + approval.request.username : approval.request.displayName}</strong>
-      {!reject && <><RoleChoice role={role} choose={choose} data={data} /><RolePreview role={role} data={data} />
-        <p className="muted-text">{approval.kind === 'approve' ? '批准后由成员本人设置口令。' : '批准后成员可使用' + imNames[approval.request.provider] + '登录。'}</p></>}
-    </form>
+      {existing ? <p>成员用链接设置新密码后，原有登录会话将退出，项目权限保持不变。</p> : <>
+        <Field label="登录账号" hint="2–32 位字母、数字、下划线或连字符"><Input name="username" pattern="[A-Za-z0-9_\-]{2,32}" required /></Field>
+        <RoleChoice role={role} choose={choose} data={data} />
+        <RolePreview role={role} data={data} />
+      </>}
+    </form>}
   </SettingsDrawer>;
 }

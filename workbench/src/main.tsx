@@ -8,7 +8,7 @@ import { Breadcrumb, ConfigProvider, Drawer, Layout, Menu as NavigationMenu, Tab
 import zhCN from 'antd/es/locale/zh_CN.js';
 import { ArrowRight, BookOpen, Bot, ChevronDown, ChevronRight, CircleCheck, FileUp, FolderKanban, Inbox, ListChecks, LogOut, Menu, MessageSquare, PanelLeftClose, PanelLeftOpen, Plus, ShieldCheck, UserRound } from 'lucide-react';
 import { api, mayKeepStale, uid, useData, type Overview, type ProjectTemplate, type Session } from './api.ts';
-import { ActionContext, Avatar, Empty, Failure, Field, IconButton, Loading, Logo, Modal, useActions, useMediaQuery, useStored } from './ui.tsx';
+import { ActionContext, Avatar, Empty, Failure, Field, IconButton, Loading, Logo, Modal, useActions, useMediaQuery, useMobileLayout, useStored } from './ui.tsx';
 import { Button } from './components/button.tsx';
 import { Input } from './components/input.tsx';
 import { preference, savePreference, WorkspaceSidebar } from './components/workspace-sidebar.tsx';
@@ -16,10 +16,20 @@ import { go, personalChatRoute, routeFor, settingsRoute, titles, useRoute, type 
 import { Composer } from './creation.tsx';
 import { forest, type Branch } from './hierarchy.ts';
 import { workbenchTheme } from './components/theme.ts';
-import { IMLoginEntry, imNames, useIMNotice } from './im-login.tsx';
+const inviteRoute = /^#\/activate\/([a-f0-9]{64})$/;
+let activation = inviteRoute.exec(location.hash)?.[1];
+if (activation) history.replaceState(null, '', '/');
+// Pasting a link into an existing tab can change just the fragment, without loading the login screen.
+window.addEventListener('hashchange', () => {
+  if (inviteRoute.test(location.hash)) location.reload();
+});
+if ('serviceWorker' in navigator && window.isSecureContext) {
+  void navigator.serviceWorker.register('/sw.js').catch(() => { /* Browser mode remains available. */ });
+}
 import 'virtual:workbench-antd.css';
 import './style.css';
 import './saas.css';
+import './mobile.css';
 
 const WorkPage = lazy(() => import('./work.tsx').then(page => ({ default: page.WorkPage })));
 const InboxPage = lazy(() => import('./inbox.tsx').then(page => ({ default: page.InboxPage })));
@@ -41,77 +51,37 @@ const nav = [
 function Login({ session }: { session?: Session }) {
   const { busy, run, error } = useActions();
   const query = useQueryClient();
-  const [recovering, setRecovering] = useState(false);
-  const notice = useIMNotice();
-  const { recoveryUrl, imLogin } = session ?? {};
-  const [method, setMethod] = useState(imLogin?.ready ? 'enterprise' : 'account');
-  const usePassword = imLogin?.legacyPassword !== false;
-  const pending = notice.status === 'pending';
-  const passwordAllowed = usePassword && !['pending', 'denied', 'blocked', 'conflict'].includes(notice.status ?? '');
-  const passwordForm = <form className="form login-password" aria-label="口令登录" onSubmit={async event => {
+  const [invite, setInvite] = useState(activation);
+  const passwordForm = <form className="form login-password" aria-label={invite ? '设置密码' : '账号登录'} onSubmit={async event => {
     event.preventDefault();
     const form = new FormData(event.currentTarget);
     await run(async () => {
-      await api('login', { username: String(form.get('username')).trim(), password: form.get('password') });
+      const password = form.get('password');
+      if (invite && password !== form.get('confirm')) throw new Error('两次输入的密码不同，请重新确认。');
+      const account = invite ? await api<{ username: string }>('account/activate', { token: invite, password })
+        : await api<{ username: string }>('login', { username: String(form.get('username')).trim(), password });
+      activation = undefined;
+      if (invite) window.location.hash = '#/account';
       query.setQueryData<Session>(['session'], { ...session, signedIn: true });
-      return true;
+      return account;
     });
   }}>
-    <Field label="工作台账号"><Input name="username" autoComplete="username" autoCapitalize="none" spellCheck={false} required maxLength={32} /></Field>
-    <Field label="口令"><Input name="password" autoComplete="current-password" type="password" required maxLength={300} /></Field>
+    {!invite && <Field label="账号"><Input name="username" autoComplete="username" autoCapitalize="none" spellCheck={false} required maxLength={32} /></Field>}
+    <Field label={invite ? '设置密码' : '密码'}><Input name="password" autoComplete={invite ? 'new-password' : 'current-password'} type="password" required minLength={invite ? 8 : undefined} placeholder={invite ? '至少 8 位' : undefined} maxLength={300} /></Field>
+    {invite && <Field label="确认密码"><Input name="confirm" type="password" autoComplete="new-password" required maxLength={300} /></Field>}
     {error && <Failure error={new Error(error)} />}
-    <Button type="submit" loading={busy}>登录 <ArrowRight size={17} aria-hidden="true" /></Button>
-    {recoveryUrl && <div className="actions">
-      <Button type="button" variant="ghost" size="sm" onClick={() => setRecovering(true)}>找回口令</Button>
-    </div>}
+    <Button type="submit" loading={busy}>{invite ? '设置并进入工作台' : '登录'} <ArrowRight size={17} aria-hidden="true" /></Button>
+    {invite ? <Button type="button" variant="ghost" onClick={() => { activation = undefined; setInvite(undefined); }}>返回登录</Button>
+      : <p className="muted-text">首次使用或忘记密码？请向管理员获取一次性链接。</p>}
   </form>;
-  const enterprise = imLogin?.provider && (imLogin.ready ? <IMLoginEntry login={imLogin} status={notice.status} active={!passwordAllowed || method === 'enterprise'} />
-    : <p className="login-notice" role="status">{imNames[imLogin.provider]}登录暂不可用，请联系平台管理员。</p>);
   return <main className="login-wrap">
     <section className="login-sheet" aria-labelledby="login-title">
       <div className="login-brand"><Logo /><span>Contractor</span>{session?.org && <small className="login-org">{session.org.name}</small>}</div>
-      <h1 id="login-title">{pending ? '等待开通' : '登录工作台'}</h1>
-      {notice.text && <p className="login-notice" role={pending ? 'status' : 'alert'}>{notice.text}</p>}
-      {enterprise && passwordAllowed ? <Tabs className="login-modes" aria-label="登录方式" activeKey={method} onChange={setMethod} items={[
-        { key: 'enterprise', label: imLogin?.embeddedQr && imLogin.onTeamAddress ? '二维码登录' : '企业授权', children: enterprise },
-        { key: 'account', label: '账号登录', children: passwordForm },
-      ]} /> : enterprise || (passwordAllowed && passwordForm)}
+      <h1 id="login-title">{invite ? '设置登录密码' : '登录工作台'}</h1>
+      {passwordForm}
     </section>
-    {recoveryUrl && recovering && <RecoveryDialog url={recoveryUrl} close={() => setRecovering(false)} />}
   </main>;
 }
-
-function RecoveryDialog({ url, close }: { url: string; close: () => void }) {
-  const { run, busy, clearError } = useActions();
-  const [challenge, setChallenge] = useState<{ code: string; token: string; command: string }>();
-  return <Modal title="找回口令" close={close}>
-    <form className="form" onSubmit={async event => {
-      event.preventDefault();
-      const values = new FormData(event.currentTarget);
-      if (!challenge) {
-        const result = await run(() => api<NonNullable<typeof challenge>>('account/recovery/start', { username: String(values.get('name')).trim() }));
-        if (result) setChallenge(result);
-      } else if (await run(() => api('account/recovery/complete', {
-        code: challenge.code, token: challenge.token, password: values.get('password'),
-      }), '口令已更新，请重新登录')) close();
-    }}>
-      {!challenge ? <Field label="工作台账号"><Input name="name" autoComplete="username" required maxLength={32} autoFocus /></Field> : <>
-        <p>用已绑定的飞书账号私聊机器人，发送以下命令。请在 10 分钟内回到这里设置新口令。</p>
-        <code>{challenge.command}</code>
-        <div className="actions">
-          <Button type="button" variant="outline" onClick={() => void run(() => navigator.clipboard.writeText(challenge.command), '已复制命令')}>复制命令</Button>
-          <a className="text-button" href={url} target="_blank" rel="noreferrer">打开飞书机器人</a>
-        </div>
-        <Field label="新口令"><Input type="password" name="password" required minLength={8} maxLength={300} autoComplete="new-password" /></Field>
-      </>}
-      <div className="form-actions">
-        {challenge && <Button type="button" variant="ghost" disabled={busy} onClick={() => { clearError(); setChallenge(undefined); }}>重新发起</Button>}
-        <Button type="submit" disabled={busy}>{challenge ? '完成找回' : '生成验证命令'}</Button>
-      </div>
-    </form>
-  </Modal>;
-}
-
 
 function Navigation({ workspace, project, route, close, newProject }: PageProps & { close?: () => void; newProject: () => void }) {
   const signOut = useSignOut();
@@ -254,7 +224,17 @@ function Workspace({ retrySession }: { retrySession?: () => void }) {
   const requested = useRoute();
   const signOut = useSignOut();
   const [collapsed, setCollapsed] = useState(() => preference('contractor-sidebar-collapsed') === 'true');
-  const narrow = useMediaQuery('(max-width: 760px)');
+  const [offline, setOffline] = useState(!navigator.onLine);
+  useEffect(() => {
+    const update = () => setOffline(!navigator.onLine);
+    window.addEventListener('online', update);
+    window.addEventListener('offline', update);
+    return () => {
+      window.removeEventListener('online', update);
+      window.removeEventListener('offline', update);
+    };
+  }, []);
+  const narrow = useMobileLayout();
   const [drawer, setDrawer] = useState(false);
   useEffect(() => { if (!narrow) setDrawer(false); }, [narrow]);
   const [composer, setComposer] = useState<TaskPreset | null>(null);
@@ -269,7 +249,7 @@ function Workspace({ retrySession }: { retrySession?: () => void }) {
     retry={retrySession ?? (() => void overview.refetch())} /></div>;
   if (requested.global) return <Suspense fallback={<Loading />}>
     <GlobalSettings view={requested.global} tab={requested.tab} fromProject={requested.project} returnTo={requested.returnTo} status={reconnect} workspace={workspace} logout={signOut}
-      connections={requested.global === 'account' ? <AccountsPage workspace={workspace} embedded /> : undefined} />
+      connections={requested.global === 'account' && workspace.githubEnabled ? <AccountsPage workspace={workspace} embedded /> : undefined} />
   </Suspense>;
   const targetProject = workspace.projects.find(p => p.id === requested.project);
   if (!requested.personalChat && (requested.project || requested.reply) && !targetProject && requested.view !== 'home') return <div className="app-placeholder">
@@ -295,7 +275,7 @@ function Workspace({ retrySession }: { retrySession?: () => void }) {
       </div>} />
     {projectModal}
   </div>;
-  const route = { ...requested, project: project.id, item: requested.item };
+  const route = { ...requested, view: narrow && requested.view === 'home' && !requested.project ? 'inbox' as const : requested.view, project: project.id, item: requested.item };
   const props = { workspace, project, route, openTask: (preset: TaskPreset = {}) => { clearError(); setComposer(preset); } };
   const Page = { home: HomePage, chat: ChatPage, inbox: InboxPage, work: WorkPage, knowledge: KnowledgePage, agents: AgentsPage, project: ProjectPage, accounts: AccountsPage }[route.view];
   const chat = route.view === 'chat';
@@ -324,6 +304,7 @@ function Workspace({ retrySession }: { retrySession?: () => void }) {
           <Button size="sm" type="button" className="create-button" onClick={() => props.openTask()}><Plus />发起协作</Button>}
       </Layout.Header>
       {reconnect}
+      {offline && <div className="connection-banner" role="status">网络已断开，当前内容可能不是最新的。请联网后再提交。</div>}
       {error && !composer && <div className="toolbar-error"><Failure error={new Error(error)} dismiss={clearError} /></div>}
       <Layout.Content className={'main-view' + (chat ? ' task-center' : '')} id="main-content">
         {chat && <nav className="task-center-tabs" aria-label="会话范围">
@@ -332,6 +313,13 @@ function Workspace({ retrySession }: { retrySession?: () => void }) {
         </nav>}
         {chat ? <div className="task-center-content">{page}</div> : page}
       </Layout.Content>
+      {narrow && <nav className="mobile-dock" aria-label="移动工作台">
+        <a href={routeFor(project.id, 'inbox')} aria-current={route.view === 'inbox' ? 'page' : undefined}>
+          <Inbox />待办{workspace.needsYou.length > 0 && <b>{Math.min(workspace.needsYou.length, 99)}</b>}</a>
+        <a href={routeFor(project.id, 'chat')} aria-current={chat ? 'page' : undefined}><MessageSquare />会话</a>
+        <a href={routeFor(project.id, 'work')} aria-current={route.view === 'work' ? 'page' : undefined}><ListChecks />任务</a>
+        <a href={settingsRoute('account', undefined, window.location.hash, project.id)}><UserRound />我的</a>
+      </nav>}
     </Layout>
     {composer && <Composer {...props} preset={composer} close={() => setComposer(null)} />}
     {projectModal}
@@ -416,7 +404,11 @@ function App() {
   return <ActionContext.Provider value={{ busy, run, error, clearError: () => setError(''), stored, scrollPositions, dialogTrigger,
     store: (key, value, expected) => setStored(previous => writeStoredValue(previous, key, value, expected)) }}>
     {session.error && !(session.data?.signedIn && mayKeepStale(session.error)) ? <div className="app-placeholder"><Failure error={session.error} retry={() => void session.refetch()} /></div>
-      : session.isPending ? <Loading /> : session.data?.signedIn ? <Workspace retrySession={session.error ? () => void session.refetch() : undefined} /> : <Login session={session.data} />}
+      : session.isPending ? <Loading /> : session.data?.signedIn && activation
+        ? <main className="login-wrap"><section className="login-sheet"><h1>当前已登录</h1>
+          <p>请先退出当前账号，再重新打开邀请链接。</p>
+          <Button onClick={() => location.reload()}>返回工作台</Button></section></main>
+        : session.data?.signedIn ? <Workspace retrySession={session.error ? () => void session.refetch() : undefined} /> : <Login session={session.data} />}
     {storageFailed && <div className="draft-warning" role="status">草稿仅保留在当前页面，刷新前请复制未提交的内容。</div>}
     {notice && <div className="toast" role="status" data-closing={closingNotice}><CircleCheck size={17} />{notice}</div>}
   </ActionContext.Provider>;

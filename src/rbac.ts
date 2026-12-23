@@ -14,9 +14,9 @@ const workbenchMembersRevision = '# contractor-platform-capabilities-v2';
  * 重启生效；删除文件即重置）。knowledge-* 是 P-13 知识写入链的分区权限。
  */
 export const ROLE_PERMISSIONS: Record<string, readonly string[]> = {
-  owner: ['read', 'knowledge-review', 'task-control', 'services-control', 'audit-view', 'feishu-auth', 'accounts-manage',
+  owner: ['read', 'knowledge-review', 'task-control', 'services-control', 'audit-view', 'accounts-manage',
     'users-settings-view', 'knowledge-write-team', 'knowledge-write-org', 'knowledge-delete-org', 'project-create', 'platform-quota-admin'],
-  admin: ['read', 'knowledge-review', 'task-control', 'services-control', 'audit-view', 'feishu-auth',
+  admin: ['read', 'knowledge-review', 'task-control', 'services-control', 'audit-view',
     'users-settings-view', 'knowledge-write-team', 'knowledge-write-org', 'knowledge-delete-org', 'project-create', 'platform-quota-admin', 'workspace-members-admin'],
   operator: ['read', 'knowledge-review', 'task-control', 'knowledge-write-team'],
   viewer: ['read'],

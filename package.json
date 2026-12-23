@@ -10,7 +10,6 @@
   "scripts": {
     "start": "npm run workbench",
     "workbench": "npm run build:ui && node --import tsx src/workbench/server.ts",
-    "service:feishu": "node --import tsx src/workbench/feishu-ingress-service.ts",
     "service:knowledge": "node --import tsx src/workbench/octop-index-service.ts",
     "runner": "node --import tsx src/workbench/device-client.ts",
     "watchdog:public": "node --import tsx scripts/public-ingress-watchdog.ts",
@@ -20,7 +19,7 @@
     "package:source": "node scripts/package-source.mjs",
     "check:docs": "node scripts/check-docs.mjs",
     "audit:upstream": "node --import tsx scripts/audit-upstream.ts",
-    "test": "COLLAB_ALLOW_TMP_STATE=1 node --import tsx --test tests/*.test.ts",
+    "test": "COLLAB_ALLOW_TMP_STATE=1 node --import tsx --test --test-concurrency=2 tests/*.test.ts",
     "typecheck": "tsc --noEmit",
     "build": "npm run typecheck && npm run build:ui",
     "build:ui": "vite build --config workbench/vite.config.ts"

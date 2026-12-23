@@ -26,7 +26,11 @@ export function loadOperationsSettings(store: Pick<SuperAgentStore, 'db' | 'atom
     CREATE TABLE IF NOT EXISTS workbench_project_routing (project TEXT PRIMARY KEY, value TEXT NOT NULL);`);
   for (const project of projects) {
     const row = store.db.prepare('SELECT value FROM workbench_project_routing WHERE project=?').get(project.id);
-    if (row) Object.assign(project, routingSchema.parse(JSON.parse(String(row.value))));
+    if (row) {
+      const saved = JSON.parse(String(row.value));
+      if (Array.isArray(saved.modelRoutes)) saved.modelRoutes = saved.modelRoutes.filter((route: { purpose: string }) => route.purpose !== 'summary');
+      Object.assign(project, routingSchema.parse(saved));
+    }
   }
   const service = (provider: ModelProvider): ModelService => {
     const row = store.db.prepare('SELECT value FROM workbench_model_service WHERE provider=?').get(provider);
@@ -112,8 +116,7 @@ export function operationsSettings(store: Pick<SuperAgentStore, 'db' | 'atomic'>
       agents: config.agents.filter(agent => agent.engine !== 'octop' && agent.projects.includes(id) && mayStart(project, agent.owner)).map(agent => ({
         id: agent.id, title: agent.title, active: agent.active, function: agent.function, owner: agent.owner, kind: agent.kind,
         models: mayRouteModel(agent) ? agent.allowedModels!.filter(model => loaded.modelAllowed(agent.execution?.provider, model)) : [],
-        canSummarize: project.discussion?.agent === agent.id,
-      })), summaryUsesFixedModel: !!project.discussion?.model };
+      })) };
   }
 
   function setProjectRouting(actor: string, id: string, { revision, ...routing }: z.infer<typeof projectRoutingUpdate>) {
@@ -139,8 +142,7 @@ export function operationsSettings(store: Pick<SuperAgentStore, 'db' | 'atomic'>
       throw new WorkbenchError('派工须使用本项目主题、对应职责的 Agent 和有协作权限的决定人。', 409);
     for (const row of added(routing.modelRoutes, previous.modelRoutes)) {
       const agent = view.agents.find(agent => agent.id === row.agent);
-      if (!agent || row.models.some(model => !agent.models.includes(model)) || row.purpose === 'personal' && agent.kind !== 'personal'
-        || row.purpose === 'summary' && !agent.canSummarize) throw new WorkbenchError('请选择此项目与 Agent 均获授权的模型和用途。', 409);
+      if (!agent || row.models.some(model => !agent.models.includes(model)) || row.purpose === 'personal' && agent.kind !== 'personal') throw new WorkbenchError('请选择此项目与 Agent 均获授权的模型和用途。', 409);
     }
     store.atomic(() => {
       store.db.prepare('INSERT OR REPLACE INTO workbench_project_routing VALUES (?,?)').run(id, JSON.stringify(routing));

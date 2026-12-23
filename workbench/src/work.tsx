@@ -4,9 +4,8 @@ import { ArrowLeft, ArrowRight, Bell, BellRing, Bot, Check, ChevronRight, Circle
 import { api, uid, useData, useTickets, type Knowledge, type Ticket, type TicketRow, type TicketTopicContext } from './api.ts';
 import { AgentOptions, MaterialPicker } from './creation.tsx';
 import { Conversation } from './conversation.tsx';
-import { ChannelWorkLink } from './project-channels.tsx';
 import { AcceptedEvidence } from './accepted-evidence.tsx';
-import { ChannelReceipt, DeliveryVerification, StageChecks } from './work-evidence.tsx';
+import { DeliveryVerification, StageChecks } from './work-evidence.tsx';
 import { WorkBoard, workStates, type BoardGrouping } from './work-board.tsx';
 import { EngineeringReview } from './engineering-decisions.tsx';
 import { RunHistory } from './work-execution.tsx';
@@ -334,7 +333,6 @@ function TicketDetail(props: PageProps & { ticket: Ticket; tab: WorkTab }) {
           {actions.accept && <div className="ticket-next-action">
             <span><FileCheck2 size={17} />第 {upcoming} 版待你验收</span><a className="text-button" href={detailLink(hasVerification(ticket) ? 'verification' : 'delivery')}>核对本版成果 <ArrowRight size={14} /></a>
           </div>}
-          <ChannelWorkLink project={project} ticket={ticket} actor={workspace.actor} />
           <Conversation {...props} ticket={ticket} topic={ticket.work.topic} />
           <TicketOutcomes {...props} ticket={ticket} />
           {ticket.report && !ticket.result && !ticket.questions.length && !status && <div className="info-callout"><Bot size={17} /><span>{ticket.report.summary}</span></div>}
@@ -384,20 +382,12 @@ function TicketDetail(props: PageProps & { ticket: Ticket; tab: WorkTab }) {
 }
 
 function TicketOutcomes({ ticket, project }: PageProps & { ticket: Ticket }) {
-  if (!ticket.discussionNotes.length && !ticket.result && !ticket.materialHidden) return null;
+  if (!ticket.result && !ticket.materialHidden) return null;
   return <div className="timeline">
-    {ticket.discussionNotes.map(item => <article className="timeline-entry" key={item.id}>
-      <Avatar value="群" kind="agent" /><div className="message">
-        <div className="message-meta"><strong>群反馈整理</strong><Source channel="feishu" /></div>
-        <p><strong>{item.title}</strong> {item.reason}</p>
-        <div className="actions">{item.evidence.filter(e => e.url).map((e, index) => <Ext key={index} href={e.url}>{e.title}</Ext>)}</div>
-      </div>
-    </article>)}
     {ticket.result && <article className="timeline-entry">
       <Avatar value="AI" kind="agent" /><div className="message result-message">
         <div className="message-meta"><strong>{ticket.work.consultation ? '咨询回复' : 'Agent 交付'}</strong><Version version={ticket.result.version} /><time>{date(ticket.result.at)}</time></div>
         <Markdown text={ticket.result.text} />
-        {ticket.channelReturn && <ChannelReceipt receipt={ticket.channelReturn} />}
         <a className="text-button" href={routeFor(project.id, 'work', ticket.id, 'delivery')}>查看交付与验收<ArrowRight size={15} /></a>
       </div>
     </article>}
@@ -642,7 +632,6 @@ function Delivery(props: PageProps & { ticket: Ticket }) {
       <ApprovalPanel ticket={ticket} />
       {accepted && ticket.work.topic && <a className="text-button self-start" href={routeFor(project.id, 'chat', ticket.work.topic)}>
         <MessageSquare size={15} />回到发起对话<ArrowRight size={15} /></a>}
-      {ticket.channelReturn && <ChannelReceipt receipt={ticket.channelReturn} />}
       {ticket.candidate && <a className="text-button" href={routeFor(project.id, 'knowledge', ticket.candidate, ticket.candidateTab)}>
         {ticket.candidateTab === 'review' ? '查看知识候选' : '查看关联知识'} <ArrowRight size={15} /></a>}
     </Section>

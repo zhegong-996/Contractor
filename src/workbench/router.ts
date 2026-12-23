@@ -1,5 +1,4 @@
 import type { Agent, Project } from './config.ts';
-import type { Destination, Proposal } from './discussion.ts';
 
 type Dispatch = Project['dispatch'];
 
@@ -10,20 +9,6 @@ export function matchWorkReferences(references: Iterable<string>, mayLink: (tick
   return { ticket: candidates[0] };
 }
 
-export function confirmedDiscussionDestination(proposal: Proposal, matched?: { id: string; topic?: string }): Destination {
-  if (proposal.action === 'dismiss') return { action: 'dismiss' };
-  if (matched && proposal.action !== 'review') return { action: 'link', ticket: matched.id, topic: matched.topic };
-  return { action: proposal.action, ticket: proposal.action === 'review' ? proposal.ticket : undefined, topic: proposal.topic };
-}
-
-export function routeDiscussion(proposal: Proposal, evidence: { matched: string | null | undefined; current?: string;
-  conflict: boolean; unverified: boolean; suggested?: string; matchedTopic?: string }): Destination {
-  const { matched, current, conflict, unverified, suggested, matchedTopic } = evidence;
-  if (matched === null || unverified || conflict || current !== (matched ?? undefined)
-    || (proposal.action === 'link' && (!matched || matched !== suggested)))
-    return { action: 'review', ticket: suggested, topic: proposal.topic };
-  return confirmedDiscussionDestination({ ...proposal, ticket: suggested }, matched ? { id: matched, topic: matchedTopic } : undefined);
-}
 
 function topicScopes(topic?: string, parent?: string) {
   return new Set([topic ?? parent, parent, undefined]);

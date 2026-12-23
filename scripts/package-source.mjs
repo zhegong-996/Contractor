@@ -19,9 +19,14 @@ const publicPaths = [
   'docs',
 ];
 const upstreamPaths = {
-  superagent: ['LICENSE', 'README.md', 'package.json', 'locale', 'prompts', 'skills', 'src'],
-  autoloop: [],
-  'octop-gateway': ['LICENSE', 'README.md', 'pyproject.toml', 'src'],
+  // Ship only the pinned core dependency graph. Hosts, optional connectors and examples
+  // are not dependencies of the workbench and are not part of its source distribution.
+  superagent: ['LICENSE', 'package.json', 'src/core', 'src/admission.ts', 'src/kv.ts', 'src/limits.ts',
+    'src/policy.ts', 'src/app/effects.ts', 'src/app/store.ts', 'src/app/store-read.ts',
+    'src/app/versions.ts', 'src/infra/health.ts',
+    'src/infra/text.ts', 'src/sources/github-trigger.ts'],
+  autoloop: ['LICENSE', 'package.json', 'host', 'kernel', 'protocol', 'worker', 'plugins/command',
+    'plugins/codex', 'plugins/claude', 'plugins/acp'],
   'octop-memory': ['LICENSE', 'README.md', 'pyproject.toml', 'src'],
 };
 const files = (directory, selection = []) => [...new Set(execFileSync('git', [

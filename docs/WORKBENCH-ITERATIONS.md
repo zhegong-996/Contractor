@@ -65,7 +65,7 @@ flowchart TD
 
 - 仓库交付成员首次关联 PR 后，工作台记下仓库 ID 和 PR 编号。打回时保留该关联，并清空当前版已核对的交付。现有 GitHub 轮询在同一个 PR 上查到本版受托提交、同仓工作分支和基线后，自动关联本版证据。观察到的其他 SHA 可保留 PR 历史，不能成为当前版交付。PR 或 CI 更新只更新证据和待办。
 - `GET /api/ticket/:id` 的 `deliveryStatus` 表示待验收代码成果进度。缺 PR、提交不符、PR 仍是草稿、缺当前检查等情况给本次受托研发 `delivery` 待办。检查正在进行时等待；当前 SHA 的 `collab-pilot` 失败时找研发处理。提交、PR、CI 和成果可读性都通过核对后才给发起人验收待办。查阅和签署时继续按本版权限与当前 GitHub 证据校验。
-- 现有 Super-agent 出站回执负责按待办幂等发送飞书消息。一次成果修订每类交付提醒各发一次，产品验收也只发一次。同一提交重新跑 CI 后按最新检查更新可处理状态，回放轮询不会再发同一通知。被打回的版本保留原检查和人工评审记录。
+- 当前行动人通过工作台查看待办和对应版本。重复处理同一事项前核对最新状态。
 - 待接单研发用 `POST /api/ticket/:id/respond-development` 提交 `offer`（接单待办 ID）、`response`（`decline` 或 `return`）及 `reason`。工单等待负责人，负责人收到 `development-returned` 待办并可在原单调用 `POST /api/ticket/:id/reoffer-development`，提交原 `offer`、新 `agent` 和补充 `reason`。重新发出的委托有独立待办 ID，研发通过 `approve-development` 提交新的 `offer`。旧待办不可批准新委托。首次派工尚未执行时沿用原 Assignment；若正在等待换人，仍沿用原交接的退出核验。补充说明进入接替研发的实际上下文。
 
 ## 开源复用位置
@@ -82,6 +82,8 @@ flowchart TD
 测试身份沿用一位操作者分别登录的 product、engineering、design；不是三位独立真人。模型与 CLI 仍沿用本机登录，没有启用新模型服务。本轮不改前端、不合并或部署测试 PR、不切换主流程。执行端已接收过的本地文件和 CLI 历史不因产品端撤权而物理消失，生产执行环境隔离仍需单独补齐。
 
 ## 真实联调记录 · 2026-11-15
+
+> 以下保留旧版本的测试事实，当前协作与提醒统一在[移动端和桌面工作台](MOBILE.md)完成。
 
 飞书测试群发起反馈父单 `6619d79408b9f05abf4135ae3119720b`；产品在该主题下委托研发子单 `3c9c26b55f8dce572836764c7d0580f4`。下表后续步骤始终在这张研发子单完成。产品、研发和接替研发分别登录 product、engineering、design 测试账户；本轮仅在测试配置中将 engineering、design 列为交付成员，product 没有代码交付资格。
 

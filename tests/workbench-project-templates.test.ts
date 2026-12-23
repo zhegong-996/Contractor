@@ -13,7 +13,6 @@ const source = {
     action: { kind: 'consultation', topic: 'topic-main', text: '核对现行规则', agent: 'wrap-codex' } },
   { id: 'routine-2', title: '开下一版', cron: '0 8 * * 1', actor: 'dev',
     action: { kind: 'next-version', ticket: 'ticket-old', reason: '复核' } }],
-  trigger: { keywords: ['小屏'], sensitivity: 'balanced', silenceMinutes: 30, mentionAlways: true },
   approvals: [{ id: 'stage-dev', title: '研发确认', members: ['owner', 'dev'], requireAll: false }],
   modelRoutes: [{ purpose: 'execution', agent: 'wrap-codex', models: ['codex-a'] }],
 } as unknown as Project;
@@ -45,11 +44,11 @@ test('模板导入丢弃当前部署不存在的模型路线与外部工单例�
     { id: 'routine-y', title: '例行工单', cron: '0 9 * * 1', actor: 'dev',
       action: { kind: 'ticket', title: '例行核对', request: '核对', topic: 'topic-a', agent: 'missing-agent' } }],
     modelRoutes: [{ purpose: 'execution', agent: 'missing-agent', models: ['unknown'] },
-      { purpose: 'summary', agent: 'router', models: ['sum'] }],
+      { purpose: 'execution', agent: 'router', models: ['sum'] }],
   };
   const result = materializeTemplate(template, 'actor', new Set(['router']), 'project-fresh');
   assert.deepEqual(result.routines.map(routine => routine.id), ['routine-y']);
   assert.equal(result.routines[0]?.action.kind, 'ticket');
-  assert.deepEqual(result.modelRoutes, [{ purpose: 'summary', agent: 'router', models: ['sum'] }]);
+  assert.deepEqual(result.modelRoutes, [{ purpose: 'execution', agent: 'router', models: ['sum'] }]);
   assert.deepEqual(result.goals, [{ id: 'goal-a', title: '目标', done: false }]);
 });

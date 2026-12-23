@@ -1,4 +1,3 @@
-import type { FeishuSources } from '../feishu-sources.ts';
 import type { inspectBranch, inspectCheckAnnotations, inspectChangedFiles, inspectCommitChecks, inspectIssue, inspectPull } from './github-delivery.ts';
 import type { inspectProductVerification } from './github-product-verification.ts';
 import type { readKnowledgeSource } from './knowledge-sources.ts';
@@ -22,7 +21,6 @@ export interface Capabilities {
     inspectProductVerification: typeof inspectProductVerification;
   };
   sources: {
-    feishu: FeishuSources;
     figma: FigmaSources;
     read: (connection: Parameters<typeof readKnowledgeSource>[0]) => ReturnType<typeof readKnowledgeSource>;
   };
@@ -34,9 +32,6 @@ export interface Capabilities {
     prepare: typeof prepareOctop;
     modelReceipt: typeof octopReportedModel;
     readSkill: typeof readSkillManifest;
-  };
-  gateway: {
-    normalizeFeishu?: (input: { namespace: string; id: string; sender: string; chat: string; thread: string; text: string }) => unknown | Promise<unknown>;
   };
 }
 

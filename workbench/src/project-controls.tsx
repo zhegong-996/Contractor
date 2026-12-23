@@ -10,7 +10,7 @@ type Events = ReturnType<Collaboration['sourceLog']>;
 const labels: Record<Action, string> = {
   dispatch: '工单 · 发起执行', priority: '工单 · 调整优先级', link: '交付 · 关联 PR 或分支', publish: '知识 · 采用候选',
 };
-const sources = { web: '工作台', feishu: '飞书', github: 'GitHub', figma: 'Figma', octop: '其他 IM', 'feishu-doc': '飞书文档' };
+const sources = { web: '工作台', github: 'GitHub', figma: 'Figma' };
 const outcomes = { received: '已收到', would_attach: '预计归入', would_review: '预计需确认', revoked: '已撤权', recheck: '需复核' };
 
 function ActionEditor({ saved, route, refresh }: { saved: Rules; route: string; refresh: () => void }) {
@@ -49,7 +49,7 @@ function SourceLog({ root }: { root: string }) {
     <summary>来源归属与版本记录</summary>
     {open && (query.error ? <Failure error={query.error} retry={() => void query.refetch()} /> : !data ? <Loading /> : <>
       <p className="muted-text">只观察时记录预计归属，不自动派工或导入。撤权始终生效。启用处理仍需先连接来源。</p>
-      {(['feishu', 'github', 'octop', 'figma', 'feishu-doc'] as const).map(source => {
+      {(['github', 'figma'] as const).map(source => {
         const observe = data.observe.includes(source);
         return <div className="record-row" style={{ justifyContent: 'space-between' }} key={source}>
           <strong>{sources[source]}</strong>

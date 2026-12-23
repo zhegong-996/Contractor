@@ -1,10 +1,10 @@
 # 资料、知识与记忆
 
-在项目的已绑定来源上配置正文接入。飞书 Docx 使用指定用户的授权与官方 CLI，保存文档修订。GitHub Markdown 先确定配置分支的提交，再按 Git tree 找到获准路径的普通文件并核对 blob。Figma 按文件、分支及节点冻结原型版本。关联资源使用 Contractor 的稳定项目引用。
+在项目的已绑定来源上配置正文接入。GitHub Markdown 先确定配置分支的提交，再按 Git tree 找到获准路径的普通文件并核对 blob。Figma 按文件、分支及节点冻结原型版本。关联资源使用 Contractor 的稳定项目引用。
 
 ```mermaid
 flowchart LR
-    A[飞书 Docx、GitHub Markdown 或 Figma 节点] --> B[资料负责人导入候选]
+    A[GitHub Markdown 或 Figma 节点] --> B[资料负责人导入候选]
     B --> C[核对上游修订并由负责人采用]
     C --> D[现行版本进入检索与新委托]
     C --> E[旧版本留在原工单的证据中]
@@ -50,7 +50,7 @@ flowchart LR
 | `POST /api/ticket/:ticket/revise` | 默认根据原单引用找到当前可用版本，可显式传入本版选用的 `material` |
 | `GET /api/ticket/:ticket/runs/:run` | 正文可读时在 `materials` 中记录工作台知识版本及真实资料版本，`contents` 保留实际输入 |
 
-在本机 `workbench.json` 的 `projects[].resources[]` 为已绑定资源加 `knowledge`。每种类型都需要 `owner` 和 `conditions`，`visibility` 默认 `restricted`。飞书用 `format=feishu-docx`，配置 `profile`、`appId`、`userOpenId` 和原本已登记的 Docx 链接。GitHub 用 `format=github-markdown`，配置 `branch` 和具体 `files`。既有普通链接仍可用。导入支持最多 12,000 字符的文本。
+在本机 `workbench.json` 的 `projects[].resources[]` 为已绑定资源加 `knowledge`。每种类型都需要 `owner` 和 `conditions`，`visibility` 默认 `restricted`。GitHub 用 `format=github-markdown`，配置 `branch` 和具体 `files`。既有普通链接仍可用。导入支持最多 12,000 字符的文本。
 
 Figma 使用 `format=figma-node`。例如下列配置将项目内已登记的原型节点交给 `design` 管理。已有动态登记的同一节点由本机有正文授权的配置接管。
 

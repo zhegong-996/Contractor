@@ -1,5 +1,5 @@
 import { key } from '../../upstream/superagent/src/core/index.ts';
-import { sensitiveFeishuText } from '../feishu-sources.ts';
+import { sensitiveText } from './sensitive-text.ts';
 import type { SuperAgentStore } from '../superagent-ports.ts';
 import { WorkbenchError } from './errors.ts';
 import type { openPersonalAgents } from './personal-agent.ts';
@@ -79,7 +79,7 @@ export function openPersonalConversations(store: Pick<SuperAgentStore, 'db' | 'a
         return false;
       }
       if (input.conversation) requireConversation(owner, conversation);
-      if (sensitiveFeishuText.test(input.question)) throw new WorkbenchError('请从消息中移除凭据或邀请链接。', 400);
+      if (sensitiveText.test(input.question)) throw new WorkbenchError('请从消息中移除凭据或邀请链接。', 400);
       if (!agent.view(owner).enabled) throw new WorkbenchError('先为个人 Agent 保存可用的模型。', 409);
       if (db.prepare("SELECT 1 FROM workbench_personal_turn WHERE conversation=? AND state='pending'").get(conversation))
         throw new WorkbenchError('上一条消息仍在等待回复。', 409);

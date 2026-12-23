@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { sensitiveFeishuText } from '../feishu-sources.ts';
+import { sensitiveText } from './sensitive-text.ts';
 import type { SuperAgentStore } from '../superagent-ports.ts';
 import { WorkbenchError } from './errors.ts';
 import { digest } from './knowledge.ts';
@@ -58,7 +58,7 @@ const allPurposes: readonly AssistantPurpose[] = [...platformPurposes, 'personal
 const fullId = (id: string) => digest(['assistant-skill', id]).slice(0, 32);
 
 export function validateAssistantText(...values: string[]) {
-  if (values.some(value => sensitiveFeishuText.test(value)))
+  if (values.some(value => sensitiveText.test(value)))
     throw new WorkbenchError('请从 Agent 配置中移除凭据、访问密码或邀请链接。', 400);
 }
 

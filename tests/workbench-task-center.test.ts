@@ -69,7 +69,7 @@ console.log('本轮已核对门店推荐理由。');`);
   let observed: Awaited<ReturnType<typeof inspectPull>>;
   const native = platformPlugins(config).use('delivery');
   const plugins = platformPlugins(config, { delivery: { id: 'test-store-delivery', api: 1, service: { ...native, inspectPull: async () => observed } } });
-  const work = await openCollaboration(config, auth, undefined, undefined, undefined, plugins);
+  const work = await openCollaboration(config, auth, plugins);
   t.after(async () => { await work.close(); process.env.PATH = oldPath; await rm(state, { recursive: true, force: true }); });
   async function wait<T>(read: () => T | undefined | null) {
     for (let index = 0; index < 160; index++) {

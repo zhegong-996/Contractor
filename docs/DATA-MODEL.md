@@ -67,7 +67,7 @@ erDiagram
     }
     RESOURCE {
       string id PK
-      string source "github feishu figma document"
+      string source "github figma document"
       string state "bound"
       string visibility
     }
@@ -121,7 +121,7 @@ erDiagram
 
 | 记录 | 谁写 | 关键字段与变化 | 代码 |
 | --- | --- | --- | --- |
-| 账号与角色 | 平台管理员 | `role`、`disabled`、`imLogins`。主登录渠道校验到同一组织，跨组织拒绝。 | [console-auth](../src/console-auth.ts) · [rbac](../src/rbac.ts) |
+| 账号与角色 | 平台管理员 | 账号、角色、停用状态和密码版本。一次性邀请仅驻留内存。 | [账号](../src/console-auth.ts) |
 | 项目与主题 | 项目维护人 | `parent` 构成项目树，`topics` 可再分子主题，`members/maintainers` 分权。 | [project-directory](../src/workbench/project-directory.ts) |
 | 资料 | 资料负责人 | `source/externalId/state`，授权按资源、项目与成员判定。 | [project-resources](../src/workbench/project-resources.ts) |
 | Agent 与 Worker | 所有者 | Agent 承担职责（`function`），设备登记后按项目授权接单。 | [agent-directory](../src/workbench/agent-directory.ts) · [devices](../src/workbench/devices.ts) |
@@ -136,4 +136,4 @@ erDiagram
 | --- | --- | --- |
 | 业务账本 | `orchestrator.sqlite` | 项目、工单、版本、验收、知识、积分。 |
 | 调度账本 | `dispatch/hub.sqlite`（Contractor）或 `autoloop/hub.db`（AutoLoop） | 领取、租约、等待、尝试。 |
-| 渠道账本 | `feishu-ingress/inbox.sqlite` 等 | 入站事件、消息修订与投递回执。 |
+| 项目会话 | `orchestrator.sqlite` | 项目与主题留言、Agent 回复和工单关联。 |

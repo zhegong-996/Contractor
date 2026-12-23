@@ -42,7 +42,8 @@ export function loadProjectDirectory(store: SuperAgentStore, config: Settings) {
     project.dispatch ??= [];
     project.responsibilities ??= [];
     project.topics ??= [];
-    project.resources ??= [];
+    project.resources = (project.resources ?? []).filter(ref => ['github', 'document', 'figma'].includes(ref.source));
+    if (project.modelRoutes) project.modelRoutes = project.modelRoutes.filter(route => ['personal', 'execution'].includes(route.purpose));
     project.goals ??= [];
     project.routines ??= [];
     const members = new Set(project.members);
@@ -113,7 +114,6 @@ export function projectDirectory(store: SuperAgentStore, loaded: ReturnType<type
       relatedProjects: [], delegations: [], dispatch: [], responsibilities: [],
       topics: [...(first ? [first] : []), ...(imported?.topics ?? [])], resources: [],
       goals: imported?.goals ?? [], routines: imported?.routines ?? [],
-      ...(imported?.trigger ? { trigger: imported.trigger } : {}),
       ...(imported?.approvals ? { approvals: imported.approvals } : {}),
       ...(imported?.modelRoutes ? { modelRoutes: imported.modelRoutes } : {}) };
     store.atomic(() => {

@@ -1,7 +1,6 @@
 import type { DatabaseSync } from 'node:sqlite';
 import type { Rejected, Result, Usage } from './execution/protocol.ts';
 import type { RemoteStop } from './devices.ts';
-import type { Proposal } from './discussion.ts';
 import type { modelReceipt } from './isolation.ts';
 import { digest } from './knowledge.ts';
 
@@ -10,7 +9,6 @@ export type ReceiptDraft = {
   outcome: Result; usage?: Usage; model: Awaited<ReturnType<typeof modelReceipt>>;
   stop?: Pick<RemoteStop, 'usageCoverage' | 'state'>;
   rejected?: Rejected[];
-  discussion?: { project: string; slot: number; state: 'done' | 'failed' | 'cancelled'; detail?: string; proposals?: Proposal[] };
 };
 
 export class ReceiptJournal {

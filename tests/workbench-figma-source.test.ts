@@ -6,7 +6,6 @@ import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { setTimeout as delay } from 'node:timers/promises';
 import test from 'node:test';
-import { FeishuSources } from '../src/feishu-sources.ts';
 import { FigmaSources } from '../src/workbench/figma-source.ts';
 import { FigmaAccess } from '../src/workbench/figma-access.ts';
 import { knowledgeSource, readKnowledgeSource } from '../src/workbench/knowledge-sources.ts';
@@ -39,16 +38,15 @@ test('仅导入已配置 Figma 节点，可见文本按原型版本留痕', asyn
       '1:5': { document: { id: '1:5', name: '其它节点', type: 'TEXT', characters: '范围外正文' } },
     } });
   }, name => name === 'STORE' ? 'test-token' : undefined);
-  const feishu = new FeishuSources(async () => assert.fail('不是飞书来源'));
-  const first = await readKnowledgeSource(connection, feishu, undefined, reader);
+  const first = await readKnowledgeSource(connection, undefined, reader);
   assert.equal(first.body, '门店反馈\n适合通勤');
   assert.equal(first.source.url, 'https://www.figma.com/design/FileKey/branch/BranchKey/test?node-id=1-2&version-id=100');
   version = '101';
-  const next = await readKnowledgeSource(connection, feishu, undefined, reader);
+  const next = await readKnowledgeSource(connection, undefined, reader);
   assert.notEqual(next.source.fingerprint, first.source.fingerprint);
   assert.equal(next.source.authority, first.source.authority);
   const pinned = knowledgeSource('store', { ...resource, url: resource.url! + '&version-id=100' })!;
-  await assert.rejects(readKnowledgeSource(pinned, feishu, undefined, reader), /节点或版本/);
+  await assert.rejects(readKnowledgeSource(pinned, undefined, reader), /节点或版本/);
 });
 
 test('Figma PNG 只取指定版本及节点，图片下载不携带读取凭据', async () => {

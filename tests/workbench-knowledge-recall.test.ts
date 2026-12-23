@@ -17,7 +17,7 @@ test('Octop 召回覆盖全部授权现行知识，旧条目不被近期资料�
   const auth = new ConsoleAuth(); await auth.ready(); await auth.bootstrapOwner('owner', 'test-password');
   const settings = settingsSchema.parse({ projects: [{ id: 'store', title: '门店', members: ['owner'], maintainers: ['owner'] }],
     functions: [{ id: 'review', title: '核对' }], agents: [], octop: { python: bridge, profiles: [] } });
-  const work = await openCollaboration(settings, auth, async () => assert.fail('No notifications expected'));
+  const work = await openCollaboration(settings, auth);
   t.after(async () => { await work.close(); await rm(state, { recursive: true, force: true }); });
   const add = (title: string, body: string, visibility: 'project' | 'restricted' = 'project') => work.addKnowledge('owner', 'store',
     { title, body, conditions: '门店', kind: 'reference', visibility });

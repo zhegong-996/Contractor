@@ -75,7 +75,7 @@ export function openTicketRevisions(store: Pick<SuperAgentStore, 'atomic' | 'tic
     if (actor !== work.requester || !mayStart(project, actor)) throw new WorkbenchError('由原发起人决定打回或开启下一版。', 403);
     const kind = input.kind ?? 'rejected';
     if (work.consultation) {
-      if (!input.knowledge || work.consultation.private || work.consultation.feishu || work.consultation.octopIM || work.source !== 'web'
+      if (!input.knowledge || work.consultation.private || work.source !== 'web'
         || readAgent(work.agent)?.engine !== 'octop' || input.material || input.device || input.consultation || input.productCases || kind !== 'rejected')
         throw new WorkbenchError('工作台只读咨询修正必须指定一条知识，沿用原 Agent。', 409);
     } else if (input.knowledge) {
@@ -156,7 +156,7 @@ export function openTicketRevisions(store: Pick<SuperAgentStore, 'atomic' | 'tic
         if (entry?.visibility === 'restricted' && !knowledge.usable(id, entry, accessReader(next)))
           requestAccess(id, next, entry, actor, '原发起人要求第 ' + next.version + (recheck ? ' 版重新核对' : ' 版修改') + '，请核对本版执行访问');
       }
-      // Attach through the native Engine to exactly this ticket. Reusing a shared IM thread
+      // Attach through the native Engine to exactly this ticket. Reusing a shared thread
       // would fan the rejection out to other tickets subscribed to the same conversation.
       engine.receive({ id: marker, source: 'web', actor: { source: 'web', id: actor }, human: true, addressed: 'direct',
         threads: [{ source: 'web', id: marker }], at: next.continuation!.at, text: input.reason, meta: { project: work.project } });

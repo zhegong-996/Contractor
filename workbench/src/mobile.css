@@ -1,0 +1,83 @@
+.mobile-dock { display: none; }
+.connection-banner {
+  background: var(--tint); color: var(--ink); font-size: 13px; text-align: center;
+  border-bottom: 1px solid var(--line); padding: 8px 12px;
+}
+@media (max-width: 760px), (max-width: 1024px) and (max-height: 490px) {
+  .shell, .global-settings, .platform-shell {
+    padding-top: env(safe-area-inset-top);
+    padding-inline: env(safe-area-inset-left) env(safe-area-inset-right);
+  }
+  .mobile-dock {
+    flex: none; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr));
+    background: var(--surface); border-top: 1px solid var(--line);
+    padding: 4px 6px calc(env(safe-area-inset-bottom) + 4px); gap: 4px;
+  }
+  .mobile-dock a {
+    position: relative; display: flex; align-items: center; justify-content: center; flex-direction: column;
+    min-height: 52px; gap: 3px; border-radius: 12px; font-size: 12px; line-height: 1.25;
+    color: var(--dim); font-weight: 550; text-decoration: none; touch-action: manipulation;
+  }
+  .mobile-dock svg { width: 21px; height: 21px; stroke-width: 1.9; }
+  .mobile-dock a[aria-current] { color: var(--accent); background: var(--sidebar-active); font-weight: 680; }
+  .mobile-dock b {
+    position: absolute; top: 0; left: calc(50% + 7px); border-radius: 10px; padding: 0 4px;
+    background: #c33545; color: white; min-width: 16px; line-height: 16px; text-align: center; font-size: 10px;
+  }
+  .shell .toolbar button, .global-settings .toolbar button { min-width: 42px; min-height: 42px; }
+  .shell .main-view, .platform-shell { overscroll-behavior: contain; }
+  .login-wrap { min-height: 100dvh; padding-block-start: max(env(safe-area-inset-top), 8dvh); }
+  .login-sheet { width: min(100%, 26rem); }
+  .login-sheet input { min-height: 46px; }
+  .login-sheet .muted-text { font-size: 13px; line-height: 1.6; }
+  #app input:not([type=checkbox],[type=radio]), #app textarea, #app select,
+  .ant-modal input:not([type=checkbox],[type=radio]), .ant-modal textarea { font-size: 16px; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .mobile-dock a { transition: background-color 140ms ease-out, color 140ms ease-out; }
+  .mobile-dock svg { transition: transform 130ms ease-out; }
+  .mobile-dock a:active svg { transform: scale(.93); }
+}
+@media (max-width: 1024px) and (max-height: 490px) {
+  .mobile-dock a { flex-direction: row; min-height: 40px; gap: 6px; }
+  .mobile-dock b { position: static; }
+}
+@media (max-width: 760px), (max-width: 1024px) and (max-height: 490px) {
+  .shell .chat-heading { padding: 7px 10px; gap: 6px; }
+  .chat-heading-title { gap: 5px; flex: 1; }
+  .chat-heading-title h1 { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+  .chat-heading .chat-back, .chat-heading .context-toggle, .chat-heading .chat-work-link, .chat-heading .chat-create {
+    min-width: 40px; min-height: 40px; flex-shrink: 0; justify-content: center;
+  }
+  .chat-heading .actions { gap: 3px; }
+  .chat-heading .chat-work-link span { display: none; }
+  .toolbar-path .ant-breadcrumb-link > a { max-width: 31vw; }
+  #app .toast { bottom: calc(72px + env(safe-area-inset-bottom)); right: 12px; }
+  #app:has(.conversation-composer) .toast {
+    top: calc(6px + env(safe-area-inset-top)); bottom: auto;
+    inset-inline: 0; margin-inline: auto; width: fit-content;
+  }
+  #app .shell .main-view .chat-detail:has(textarea:focus) { scroll-padding-bottom: 10px; }
+}
+@media (max-width: 365px) {
+  .chat-heading .chat-create span { display: none; }
+  .chat-heading .chat-create { padding-inline: 8px; }
+}
+
+/* On short screens, the conversation header already has a back link. Leave space
+   for the thread and keep the send action in the same row as the field. */
+@media (max-width: 1024px) and (max-height: 490px) {
+  .shell:has(.chat-split[data-has-detail=true]) .toolbar,
+  .task-center:has(.chat-split[data-has-detail=true]) .task-center-tabs { display: none; }
+  .shell .chat-heading { padding-block: 3px; }
+}
+@media (max-width: 1024px) and (max-height: 490px) {
+  .chat-detail .conversation-scroll { padding-block: 6px; }
+  .chat-detail .conversation-composer { margin-bottom: 5px; padding: 3px 6px; }
+  .conversation-composer:not(:has(.mention-chips)) { flex-direction: row; align-items: center; }
+  .conversation-composer .mention-anchor, .conversation-composer > textarea { flex: 1; min-width: 0; }
+  .chat-detail .conversation-composer textarea { min-height: 40px; height: 40px; resize: none; }
+  .conversation-composer .mention-hint:not([role]) { display: none; }
+  .conversation-composer .mention-chips { max-height: 19dvh; overflow: auto; }
+  .conversation-composer .form-actions { align-items: center; }
+}

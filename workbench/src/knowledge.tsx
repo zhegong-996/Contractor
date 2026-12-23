@@ -186,7 +186,7 @@ function KnowledgeDetail({ entry, project, workspace, openTask, route }: PagePro
       {full && <div className="knowledge-body"><Markdown text={full.body} /></div>}
       {full?.acceptedSource?.product?.cases.length ? <AcceptanceRules entry={full} project={project.id} /> : null}
       {(source || full?.ticket || full?.replaces || full?.retirement || !!full?.provenance?.length) && <Section title="来源与版本">
-        {source && <div className="record-row"><Source channel={source.path ? 'github' : 'feishu-doc'} />
+        {source && <div className="record-row"><Source channel={source.path ? 'github' : 'document'} />
           <Ext href={source.url}>{source.path ?? '原始文档'}</Ext><code title={source.revision}>源版本 {short(source.revision, 12)}</code></div>}
         {full?.revision && <div className="record-row"><span>知识修订</span><code title={full.revision}>{short(full.revision, 12)}</code>
           {full.published && <small>{full.published.by} 于 {date(full.published.at)} 采用</small>}</div>}

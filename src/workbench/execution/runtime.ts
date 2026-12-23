@@ -2,7 +2,6 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { requirePersistentStateDir, root, runtime } from '../../config.ts';
 import type { Agent, Project } from '../config.ts';
-import { digestAgentId, discussionRule } from '../discussion.ts';
 import { assignmentEvent, executionSource, ruleName, workerName, type ExecutionDriver } from './contract.ts';
 import { openScheduler, type ExecutionRule } from './scheduler.ts';
 import { workerFactory } from './worker.ts';
@@ -44,15 +43,7 @@ export async function openExecution(driver: ExecutionDriver, agents: Agent[], pr
       source: executionSource, type: assignmentEvent(agent.id),
     };
   }
-  const periodic = projects.flatMap(project => {
-    const settings = project.discussion;
-    const agent = settings && agents.find(agent => agent.id === settings.agent);
-    if (!settings || !agent) return [];
-    const spec = assignment(agent);
-    return [{ ...spec, cron: settings.cron, rule: { ...spec.rule, name: discussionRule(project.id), prompt: '整理经授权的项目群反馈' },
-      agent: { ...spec.agent, id: digestAgentId(project.id), model: settings.model ?? agent.model, effort: settings.effort } }];
-  });
-  const { hub, register } = openScheduler(path.join(executionHome, 'hub.sqlite'), [...agents.map(assignment), ...periodic]);
+  const { hub, register } = openScheduler(path.join(executionHome, 'hub.sqlite'), agents.map(assignment));
   return { hub, createWorker: workerFactory(executionHome), registerAgent: (agent: Agent) => register(assignment(agent)),
     nativeWorker: workerName, executionHome };
 }

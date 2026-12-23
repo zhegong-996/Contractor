@@ -7,7 +7,6 @@ import { DatabaseSync } from 'node:sqlite';
 import { randomUUID } from 'node:crypto';
 import test from 'node:test';
 import type { ChannelRequest, PlatformActor } from '../src/workbench/channel-links.ts';
-import type { OutboundMessage } from '../upstream/superagent/src/core/index.ts';
 
 test('通用路由推送接单和执行决策，权限分离且旧进程退出后才重派原工单', { timeout: 25000 }, async t => {
   const directory = await mkdtemp(path.join(os.tmpdir(), 'contractor-routing-'));
@@ -47,9 +46,7 @@ test('通用路由推送接单和执行决策，权限分离且旧进程退出�
     kind: 'personal', execution: { kind: 'test', provider: 'fixture' }, engine: 'command', command: [process.execPath, fixture, markers, mode], function: 'verification',
     active: true, capability: '验证门店推荐理由', skill: '按当前委托核对验收口径' });
   const config = settingsSchema.parse({
-    feishu: { appId: 'app', botId: 'bot', profile: 'test' },
     workbenchPublicUrl: 'https://workbench.example.test/',
-    crossChannel: {},
     projects: [
       { id: 'store', title: '门店推荐理由', members: ['owner', 'maker', 'decider'], maintainers: ['owner'], decisionOwner: 'owner',
         relatedProjects: ['related'], topics: [{ id: 'reason', title: '推荐理由' }, { id: 'width', parent: 'reason', title: '验收屏宽' }],
@@ -63,15 +60,9 @@ test('通用路由推送接单和执行决策，权限分离且旧进程退出�
     agents: [agent('lead', 'maker', ['store'], 'lead'), agent('replacement', 'decider', ['store'], 'new'),
       agent('private-review', 'peer', ['private'], 'other'), agent('related-review', 'maker', ['related'], 'other')],
   });
-  const pushed: OutboundMessage[] = [];
-  const work = await openCollaboration(config, auth, async message => { pushed.push(message); return 'sent'; });
+  const work = await openCollaboration(config, auth);
   const db = new DatabaseSync(path.join(directory, 'orchestrator.sqlite'), { readOnly: true });
   t.after(async () => { db.close(); await work.close(); await rm(directory, { recursive: true, force: true }); });
-  for (const member of ['owner', 'maker', 'decider']) {
-    const account: PlatformActor = { provider: 'feishu', namespace: 'app', id: 'ou_' + member, label: member };
-    assert.ok(work.proveAccount(work.accountProof(member, 'feishu').command.split(' ')[1]!, account));
-    work.confirmAccount(member, 'feishu', account);
-  }
   const github: PlatformActor = { provider: 'github', namespace: 'github.com', id: '42', label: 'maker' };
   assert.ok(work.proveAccount(work.accountProof('maker', 'github').command.split(' ')[1]!, github));
   work.confirmAccount('maker', 'github', github);
@@ -100,7 +91,7 @@ test('通用路由推送接单和执行决策，权限分离且旧进程退出�
   assert.equal(work.receiveChannel(first).status, 'pending');
   const sameRoot = { ...event('同一话题的下一条委托'), origin: first.origin };
   assert.equal(work.receiveChannel(sameRoot).status, 'pending');
-  await wait(() => work.needsYou('owner').find(decision => decision.subject === first.trigger.id && decision.notification === 'sent'));
+  await wait(() => work.needsYou('owner').find(decision => decision.subject === first.trigger.id));
   assert.equal(work.needsYou('maker').length, 0);
   assert.throws(() => work.resolveChannel('maker', first.trigger.id, { action: 'create' }), { status: 403 });
   const { ticket: original } = work.resolveChannel('owner', first.trigger.id, { action: 'create' });
@@ -109,15 +100,11 @@ test('通用路由推送接单和执行决策，权限分离且旧进程退出�
   assert.equal(work.detail('maker', original).work.agent, 'lead');
   assert.equal(work.detail('maker', original).topicTitle, '验收屏宽');
   assert.equal(work.receiveChannel(first).status, 'duplicate');
-  const answer = await wait(() => work.needsYou('decider').find(decision => decision.ticket === original && decision.notification === 'sent'));
-  const notice = pushed.find(message => message.channel.address.decision === answer.id);
-  assert.ok(notice);
-  assert.match(notice.text, /https:\/\/workbench\.example\.test\/#\/store\/inbox/);
-  assert.doesNotMatch(notice.text, /127\.0\.0\.1|\/api\/needs-you/);
+  const answer = await wait(() => work.needsYou('decider').find(decision => decision.ticket === original));
   assert.equal(answer.question?.title, '是否按 360px 验收？');
   assert.equal(work.detail('maker', original).questions.length, 0);
   assert.throws(() => work.reply('maker', original, { card: answer.card!, choice: 0, nonce: 'draft' }), { status: 403 });
-  const continuation = event('同一工单补充样例', 'store', { provider: 'feishu', namespace: 'app', id: 'ou_maker', label: 'maker' });
+  const continuation = event('同一工单补充样例');
   assert.equal(work.receiveChannel(continuation, first.origin).status, 'linked');
   assert.equal(work.detail('maker', original).runs.length, 1);
   assert.equal(assignmentCount(original), 1);
@@ -128,8 +115,6 @@ test('通用路由推送接单和执行决策，权限分离且旧进程退出�
   assert.equal(assignmentCount(original), 1);
   assert.equal(work.detail('maker', original).runs.length, 2);
   assert.equal(work.needsYou('decider').length, 0);
-  assert.equal(pushed[0]?.channel.address.userId, 'ou_owner');
-  assert.equal(pushed.find(message => message.channel.address.decision === answer.id)?.channel.address.userId, 'ou_decider');
 
   const privateTicket = await start('owner', 'private', '子项目独立工单');
   const visibleTicket = await start('maker', 'related', '关联项目独立工单');

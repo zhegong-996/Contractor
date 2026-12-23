@@ -11,7 +11,7 @@ const pathEnv = '/usr/local/bin:/usr/bin:/bin';
 export const octopScript = path.join(root, 'src/workbench/octop-bridge.py');
 export const octopPythonEnv = (workspace: string) => ({ PATH: pathEnv, HOME: workspace, PYTHONDONTWRITEBYTECODE: '1', PYTHONNOUSERSITE: '1' });
 
-export function octopCall(config: OctopSettings, operation: 'gateway' | 'memory', input: object): Promise<unknown> {
+export function octopCall(config: OctopSettings, operation: 'memory', input: object): Promise<unknown> {
   const socket = operation === 'memory' ? config.indexSocket : undefined;
   return new Promise((resolve, reject) => {
     const child = spawn(config.python, [octopScript, socket ? 'query-index' : operation], {

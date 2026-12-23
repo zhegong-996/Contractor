@@ -9,7 +9,6 @@ import { Button } from './components/button.tsx';
 import { Input } from './components/input.tsx';
 import { Avatar, date, Empty, Failure, Field, Loading, Modal, Pill, SearchBox, Section, useActions, useSessionScroll, useStored } from './ui.tsx';
 import { ModelServices, ServiceStatus } from './operations-settings.tsx';
-import { LoginChannelSettings, MyIMLogin } from './im-login.tsx';
 import { AccountManagement, PlatformRoles, roleLabel } from './platform-access.tsx';
 import { PlatformQuota } from './platform-quota.tsx';
 import { PersonalProfileSettings } from './personal-profile.tsx';
@@ -21,11 +20,9 @@ const actions = {
   'project.member-role-changed': '调整项目权限', 'project.maintainer-transferred': '交接维护权限',
   'project.routing-changed': '调整项目职责与路由',
   'knowledge.access-policy-changed': '调整资料授权有效期',
-  'account.created': '创建账号', 'account.activation-approved': '批准账号开通', 'account.activated': '本人激活账号',
-  'account.role-changed': '调整平台角色', 'account.password-changed': '修改口令',
+  'account.created': '创建账号', 'account.invited': '生成一次性链接',
+  'account.role-changed': '调整平台角色', 'account.password-changed': '修改密码',
   'account.sessions-revoked': '撤销会话',
-  'account.im-login-linked': '绑定登录渠道', 'account.im-login-policy-changed': '调整主登录渠道',
-  'account.im-registration-approved': '批准渠道开通', 'account.im-registration-rejected': '拒绝渠道开通',
   'account.enabled': '启用账号', 'account.disabled': '停用账号', 'account.bootstrap-owner': '初始化所有者',
 } as Record<string, string>;
 
@@ -157,23 +154,19 @@ function PlatformChanges() {
 function PersonalLogin({ workspace }: { workspace: Overview }) {
   const [editing, setEditing] = useState(false);
   const { run, busy } = useActions();
-  const session = useData<Session>('session');
-  const login = session.data?.imLogin;
-  const mayEditPassword = !!login?.hasPassword && login.legacyPassword;
-  return <Section title="登录安全" action={mayEditPassword && <Button size="sm" variant="outline" onClick={() => setEditing(true)}><KeyRound />修改口令</Button>}>
-    <div className="record-row"><span>{mayEditPassword ? '口令账号' : '成员'}</span>
-      <strong>{mayEditPassword ? workspace.actor : workspace.actorProfile?.displayName ?? workspace.actor}</strong>
+  return <Section title="登录安全" action={<Button size="sm" variant="outline" onClick={() => setEditing(true)}><KeyRound />修改密码</Button>}>
+    <div className="record-row"><span>登录账号</span>
+      <strong>{workspace.actor}</strong>
       {workspace.platformRole && <Pill>{roleLabel[workspace.platformRole]}</Pill>}</div>
-    {login?.provider && <MyIMLogin login={login} />}
-    {editing && mayEditPassword && <Modal title="修改口令" close={() => setEditing(false)}><form className="form" onSubmit={async event => {
+    {editing && <Modal title="修改密码" close={() => setEditing(false)}><form className="form" onSubmit={async event => {
       event.preventDefault();
       const form = new FormData(event.currentTarget);
-      const result = await run(() => api('account/password', { current: form.get('current'), password: form.get('password') }), '口令已更新');
+      const result = await run(() => api('account/password', { current: form.get('current'), password: form.get('password') }), '密码已更新');
       if (result) window.dispatchEvent(new Event('contractor-session-expired'));
     }}>
-      <Field label="当前口令"><Input type="password" name="current" autoComplete="current-password" required autoFocus maxLength={300} /></Field>
-      <Field label="新口令"><Input type="password" name="password" autoComplete="new-password" required minLength={8} maxLength={300} /></Field>
-      <p className="muted-text">保存后请用新口令重新登录。</p>
+      <Field label="当前密码"><Input type="password" name="current" autoComplete="current-password" required autoFocus maxLength={300} /></Field>
+      <Field label="新密码"><Input type="password" name="password" autoComplete="new-password" required minLength={8} maxLength={300} /></Field>
+      <p className="muted-text">保存后请用新密码重新登录。</p>
       <div className="form-actions"><Button disabled={busy} type="submit">保存</Button></div>
     </form></Modal>}
   </Section>;
@@ -211,9 +204,8 @@ export function GlobalSettings({ view, tab, fromProject, returnTo, status, works
 function PlatformDesk({ workspace, tab, returnTo, project }: { workspace: Overview; tab?: string; returnTo?: string; project?: string }) {
   const groups = [
     { title: '访问控制', items: [
-      { key: 'members', title: '成员与角色', caption: '管理平台账号、审批开通申请和调整角色。', icon: UsersRound, allowed: workspace.canManageAccounts },
+      { key: 'members', title: '成员与角色', caption: '管理平台账号、邀请成员和调整角色。', icon: UsersRound, allowed: workspace.canManageAccounts },
       { key: 'roles', title: '角色权限', caption: '核对每个角色可操作的范围。', icon: ShieldCheck, allowed: workspace.canManageAccounts },
-      { key: 'login', title: '登录渠道', caption: '选择团队主登录渠道和成员登录方式。', icon: KeyRound, allowed: workspace.canManageLogin },
       { key: 'audit', title: '权限记录', caption: '追溯账号、角色和登录设置的变更。', icon: ListChecks, allowed: workspace.canManageAccounts },
     ] },
     { title: 'Agent 运行', items: [
@@ -229,7 +221,7 @@ function PlatformDesk({ workspace, tab, returnTo, project }: { workspace: Overvi
   const currentLink = useRef<HTMLAnchorElement>(null);
   useLayoutEffect(() => { currentLink.current?.scrollIntoView({ block: 'nearest', inline: 'nearest' }); }, [active?.key]);
   const panes: Record<string, ReactNode> = {
-    members: <AccountManagement actor={workspace.actor} />, roles: <PlatformRoles />, login: <LoginChannelSettings />,
+    members: <AccountManagement actor={workspace.actor} />, roles: <PlatformRoles />,
     audit: <PlatformChanges />, router: <PlatformAssistantSettings />, models: <ModelServices />,
     quota: <PlatformQuota mayViewModels={workspace.canManageServices} />, services: <ServiceStatus />,
   };

@@ -260,14 +260,14 @@ test('原生工单带口径交接、阻塞接续、多版验收、成果重授�
   deliveryExecution.deliveryTemplate = { id: 'store-screen', version: 1 };
   deliveryExecution.requiredChecks = [{ name: 'check-screen-1', app: 'github-actions' }];
   assert.deepEqual(work.overview('product').projects[0]!.deliveryTargets[0]!.scope?.checks, ['check-screen-1']);
-  const sender = { provider: 'feishu' as const, namespace: 'app', id: 'ou_product', label: '产品' };
-  assert.ok(work.proveAccount(work.accountProof('product', 'feishu').command.split(' ')[1]!, sender));
-  work.confirmAccount('product', 'feishu', sender);
+  const sender = { provider: 'github' as const, namespace: 'github.com', id: '1', label: '产品' };
+  assert.ok(work.proveAccount(work.accountProof('product', 'github').command.split(' ')[1]!, sender));
+  work.confirmAccount('product', 'github', sender);
   const sourceId = randomUUID();
   const request = '委托研发修改门店页';
-  const channel = { project: 'store', agent: 'coder', request, sender, origin: { key: 'feishu:' + sourceId, label: '产品原话题' },
-    trigger: { id: sourceId, source: 'feishu' as const, actor: { source: 'feishu' as const, id: sender.id }, human: true,
-      addressed: 'direct' as const, at: new Date().toISOString(), threads: [{ source: 'feishu' as const, id: sourceId }], text: request, meta: {} } };
+  const channel = { project: 'store', agent: 'coder', request, sender, origin: { key: 'github:' + sourceId, label: '产品原话题' },
+    trigger: { id: sourceId, source: 'github' as const, actor: { source: 'github' as const, id: sender.id }, human: true,
+      addressed: 'direct' as const, at: new Date().toISOString(), threads: [{ source: 'github' as const, id: sourceId }], text: request, meta: {} } };
   assert.equal(work.receiveChannel(channel).status, 'pending');
   assert.throws(() => work.resolveChannel('product', sourceId, { action: 'create', agent: 'coder', target: 'unknown' }), { status: 403 });
   const { ticket: code } = work.resolveChannel('product', sourceId, { action: 'create', agent: 'coder', target });

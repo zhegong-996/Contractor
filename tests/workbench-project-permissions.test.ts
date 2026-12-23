@@ -59,12 +59,6 @@ test('门店推荐理由 HTTP 权限、交接、项目撤权和账本范围在�
   const cli = path.join(state, 'agent.mjs');
   const bin = path.join(state, 'bin');
   await mkdir(bin);
-  await writeFile(path.join(bin, 'lark-cli'), `#!/usr/bin/env node
-    const args = process.argv.slice(2);
-    if (!args.includes('+get-user') || args[args.indexOf('--as') + 1] !== 'bot') process.exit(1);
-    const id = args[args.indexOf('--user-id') + 1];
-    if (!['ou_member','ou_external'].includes(id)) process.exit(1);
-    console.log(JSON.stringify({ok:true,identity:'bot',data:{user:{open_id:id,name:'门店测试成员',is_cross_tenant:id==='ou_external'}}}));`, { mode: 0o700 });
   await writeFile(cli, `import { readFileSync } from 'node:fs';
     const events = JSON.parse(readFileSync(process.env.AGENT_AUTOLOOP_CONTEXT,'utf8')).events;
     if (events.find(e => e.type === 'task.request').detail.includes('等待停止')) {
@@ -78,7 +72,7 @@ test('门店推荐理由 HTTP 权限、交接、项目撤权和账本范围在�
       return {...base.read(stdout,code,stderr), usage:{input:70,output:30,cost:0.01}};
     }};`);
   await writeFile(path.join(state, 'workbench.json'), JSON.stringify({
-    port, crossChannel: {}, feishu: { profile: 'fixture', appId: 'cli_fixture', botId: 'ou_bot', separateIngress: true }, projects: [
+    port, projects: [
       { id: 'store', title: '门店推荐理由', members: ['product','engineer','retail'], maintainers: ['product'],
         topics: [{ id: 'reason', title: '推荐理由' }, { id: 'routing-fixture', title: '模型路由测试' }] },
       { id: 'child', parent: 'store', title: '独立小屏子项目', members: ['product','retail'], maintainers: ['product'] },
@@ -208,64 +202,18 @@ test('门店推荐理由 HTTP 权限、交接、项目撤权和账本范围在�
     ['owner', true, true, true, true], ['admin', false, true, true, true],
     ['operator', false, false, false, true], ['viewer', false, false, false, false],
   ]);
-  assert.equal((await request<Overview>('owner', 'overview', 200)).canManageLogin, true);
-  assert.equal((await request<Overview>('admin', 'overview', 200)).canManageLogin, false);
-  await request('admin', 'admin/im-login', 403);
-  assert.doesNotMatch(JSON.stringify(platform), /passwordHash|feishuOpenId|"salt"/);
-  await request('admin', 'admin/members', 404, { username: 'other-owner', password, role: 'owner' });
+  assert.doesNotMatch(JSON.stringify(platform), /passwordHash|"salt"/);
+  await request('admin', 'admin/members', 403, { username: 'other-owner', role: 'owner' });
+  await request('reader', 'admin/members', 403, { username: 'other-reader', role: 'viewer' });
   await request('admin', 'admin/members/owner/sessions', 403, {});
   await request('owner', 'admin/members/admin/role', 200, { role: 'admin' });
   await request('admin', 'admin/members/product/status', 409, { enabled: false });
-  // Inject normalized private messages through the independent ingress inbox, without sending messages on Feishu.
-  const { openFeishuInbox } = await import('../src/workbench/feishu-inbox.ts');
-  const inbox = openFeishuInbox('cli_fixture');
-  const ingressOwner = randomUUID();
-  assert.ok(inbox.claim(ingressOwner, Date.now()));
-  t.after(() => inbox.close());
-  async function feishuMessage(content: string, sender: string, chatType: 'p2p' | 'group') {
-    const now = Date.now();
-    assert.ok(inbox.pulse(ingressOwner, now, { messages: {
-      state: 'connecting', attempt: 1, checkedAt: now, readyAt: undefined, disconnectedAt: undefined, busHealth: 'unknown', lostEvents: 0,
-    } }));
-    const message = { message_id: 'om_' + randomUUID(), content, chat_id: 'oc_fixture', chat_type: chatType,
-      sender_id: sender, sender_type: 'user', create_time: String(now) };
-    inbox.put(ingressOwner, 'message', message.chat_id, JSON.stringify(message), now);
-    await waitFor(async () => inbox.backlog(Date.now()).pending === 0 ? true : undefined);
-  }
-  await request('', 'account/activation/start', 410, { username: 'new-staff' });
-  // Preserve approvals already in progress when the old opening form is removed.
-  const { AccountActivation } = await import('../src/workbench/account-activation.ts');
-  const activationDb = new DatabaseSync(path.join(state, 'orchestrator.sqlite'));
-  const opening = new AccountActivation(activationDb).begin('new-staff');
-  activationDb.close();
-  const proof = { id: opening.id, token: opening.token };
-  const pendingActivations = () => request<{ pending: { id: string; username: string }[] }>('admin', 'admin/members', 200);
-  const stateOf = () => request<{ state: string }>('', 'account/activation/status', 200, proof);
-  const approve = 'admin/activation/' + opening.id;
-  await request('', 'account/activation/complete', 409, { ...proof, password });
-  await request('admin', approve, 409, { role: 'operator' });
-  await feishuMessage(opening.command, 'ou_member', 'group');
-  await feishuMessage(opening.command, 'ou_external', 'p2p');
-  assert.equal((await stateOf()).state, 'waiting');
-  assert.deepEqual((await pendingActivations()).pending, []);
-  await feishuMessage(opening.command, 'ou_member', 'p2p');
-  assert.equal((await stateOf()).state, 'verified');
-  assert.equal((await pendingActivations()).pending[0]?.username, 'new-staff');
-  assert.doesNotMatch(JSON.stringify(await pendingActivations()), /token|verifier|password|ou_member/);
-  await request('retail', approve, 403, { role: 'operator' });
-  await request('admin', approve, 403, { role: 'owner' });
-  await request('admin', approve, 200, { role: 'operator' });
-  await request('admin', approve, 409, { role: 'operator' });
-  assert.equal((await stateOf()).state, 'approved');
-  await login('new-staff', password, 401);
-  await request('', 'account/activation/complete', 409, { ...proof, token: '0'.repeat(64), password });
-  await stop();
-  await launch();
-  assert.deepEqual((await request<Service[]>('admin', 'admin/model-services', 200)).find(row => row.provider === 'openai')?.models, platformUpdate.models);
-  assert.deepEqual((await request<Routing>('product', routing, 200)).modelRoutes, routingUpdate.modelRoutes);
-  assert.equal((await stateOf()).state, 'approved', '重启保留已批准的本人开通');
-  await request('', 'account/activation/complete', 200, { ...proof, password });
-  await request('', 'account/activation/complete', 409, { ...proof, password });
+  const invite = { username: 'new-staff', role: 'operator' };
+  const old = await request<{token: string}>('admin', 'admin/members', 200, invite);
+  const opening = await request<{token: string}>('admin', 'admin/members', 200, invite);
+  await request('', 'account/activate', 403, { token: old.token, password });
+  await request('', 'account/activate', 200, { token: opening.token, password });
+  await request('', 'account/activate', 403, { token: opening.token, password });
   await login('new-staff');
   await request('new-staff', 'project/store/access', 404);
   await request('retail', 'project/store/access', 403);
@@ -297,22 +245,11 @@ test('门店推荐理由 HTTP 权限、交接、项目撤权和账本范围在�
   await request('new-staff', 'project/store/messages', 403, { text: '重新启用后仍只读', nonce: randomUUID() });
 
   const recovered = randomUUID();
-  try {
-    const challenge = await request<{ code: string; token: string; command: string }>('', 'account/recovery/start', 200, { username: 'new-staff' });
-    const complete = { code: challenge.code, token: challenge.token, password: recovered };
-    await feishuMessage(challenge.command, 'ou_other', 'p2p');
-    await request('', 'account/recovery/complete', 409, complete);
-    await feishuMessage(challenge.command, 'ou_member', 'group');
-    await request('', 'account/recovery/complete', 409, complete);
-    await feishuMessage(challenge.command, 'ou_member', 'p2p');
-    await request('', 'account/recovery/complete', 409, { ...complete, token: '0'.repeat(64) });
-    await request('', 'account/recovery/complete', 200, complete);
-    await request('', 'account/recovery/complete', 409, complete);
-    await request('new-staff', 'overview', 401);
-    await login('new-staff', recovered);
-  } finally {
-    inbox.release(ingressOwner);
-  }
+  const reset = await request<{token: string}>('admin', 'admin/members', 200, { username: 'new-staff' });
+  await request('', 'account/activate', 200, { token: reset.token, password: recovered });
+  await request('new-staff', 'overview', 401);
+  await login('new-staff', recovered);
+  await request('new-staff', 'project/store/messages', 200);
   const member = await request<Overview>('retail', 'overview', 200);
   assert.equal(member.canCreateRootProject, false);
   assert.equal(member.projects.find(p => p.id === 'store')?.mayStart, true);

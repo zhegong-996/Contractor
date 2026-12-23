@@ -19,6 +19,10 @@ type Actions = {
 };
 export const ActionContext = createContext<Actions | null>(null);
 export const useActions = () => useContext(ActionContext)!;
+export function useMobileLayout() {
+  return useMediaQuery('(max-width: 760px), (max-width: 1024px) and (max-height: 490px)');
+}
+
 export function useMediaQuery(match: string) {
   const [matches, setMatches] = useState(() => window.matchMedia(match).matches);
   useEffect(() => {
@@ -127,8 +131,7 @@ export function Source({ channel }: { channel: string }) {
 }
 
 export function sourceName(channel: string) {
-  return ({ feishu: '飞书', 'feishu-doc': '飞书文档', github: 'GitHub', web: '工作台', figma: 'Figma', document: '外部文档',
-    im: 'IM 会话', octop: 'IM 会话', wecom: '企业微信', weixin: '微信', dingtalk: '钉钉', qq: 'QQ', telegram: 'Telegram', discord: 'Discord' } as Record<string, string>)[channel] ?? channel;
+  return ({ github: 'GitHub', web: '工作台', figma: 'Figma', document: '外部文档' } as Record<string, string>)[channel] ?? channel;
 }
 
 const grantLabels = { requested: '待授权', granted: '已授权', revoked: '已撤回', expired: '已到期', 'source-unavailable': '访问失效 · 来源不可用' };

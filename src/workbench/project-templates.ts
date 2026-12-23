@@ -1,6 +1,6 @@
 import { WorkbenchError } from './errors.ts';
 import { z } from 'zod';
-import { approvalStage, routineSchema, title, triggerPolicy, type Project } from './config.ts';
+import { approvalStage, routineSchema, title, type Project } from './config.ts';
 
 const id = z.string().regex(/^[a-z][a-z0-9-]{0,47}$/);
 const member = z.string().regex(/^[a-zA-Z0-9_-]{2,32}$/);
@@ -11,21 +11,19 @@ export const projectTemplateSchema = z.object({
   title: title.optional(),
   goals: z.array(z.object({ id, title }).strict()).max(40).default([]),
   topics: z.array(z.object({ id, title, parent: id.optional() }).strict()).max(40).default([]),
-  trigger: triggerPolicy.optional(),
   approvals: z.array(approvalStage).max(6).optional(),
   routines: z.array(routineSchema).max(30).default([]),
-  modelRoutes: z.array(z.object({ purpose: z.enum(['summary', 'personal', 'execution']), agent: id,
+  modelRoutes: z.array(z.object({ purpose: z.enum(['personal', 'execution']), agent: id,
     models: z.array(z.string().min(1).max(100)).min(1).max(4) }).strict()).max(60).optional(),
 }).strict();
 export type ProjectTemplate = z.infer<typeof projectTemplateSchema>;
 
-/** 只导出可迁移配置：不含成员、凭据、渠道绑定、交付仓库与额度策略。 */
+/** 只导出可迁移配置：不含成员、凭据、交付仓库与额度策略。 */
 export function exportProjectTemplate(project: Project): ProjectTemplate {
   return {
     kind: 'contractor-project-template', version: 1, title: project.title,
     goals: project.goals.map(goal => ({ id: goal.id, title: goal.title })),
     topics: project.topics.map(topic => ({ id: topic.id, title: topic.title, ...(topic.parent ? { parent: topic.parent } : {}) })),
-    ...(project.trigger && { trigger: project.trigger }),
     ...(project.approvals && { approvals: project.approvals }),
     routines: project.routines,
     ...(project.modelRoutes && { modelRoutes: project.modelRoutes.map(({ purpose, agent, models }) => ({ purpose, agent, models })) }),
@@ -68,7 +66,6 @@ export function materializeTemplate(template: ProjectTemplate, actor: string, ag
     return [{ id: routine.id, title: routine.title, cron: routine.cron, actor, action: next }];
   });
   return {
-    ...(template.trigger && { trigger: template.trigger }),
     goals: template.goals.map(goal => ({ id: goal.id, title: goal.title, done: false })),
     topics,
     routines,

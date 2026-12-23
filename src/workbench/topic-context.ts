@@ -2,15 +2,13 @@ import type { DatabaseSync } from 'node:sqlite';
 import { digest } from './knowledge.ts';
 import { WorkbenchError } from './errors.ts';
 
-export type TopicContextSource = 'web' | 'feishu' | 'im';
+export type TopicContextSource = 'web';
 export type TopicContextRef = { id: string; source: TopicContextSource; topic: string; revision: string };
 export type TopicMessage = TopicContextRef & { actor: string; at: string; text: string; url?: string };
 type Confirmation = { actor: string; at: string };
 
-export function openTopicContext(db: DatabaseSync, feishu: {
-  read(project: string, topic: string, id: string, source: Exclude<TopicContextSource, 'web'>): TopicMessage | undefined;
-  recent(project: string, topic: string): TopicMessage[];
-}, canUse: (project: string, actor: string, text: string) => boolean) {
+export function openTopicContext(db: DatabaseSync,
+  canUse: (project: string, actor: string, text: string) => boolean) {
   db.exec(`CREATE TABLE IF NOT EXISTS workbench_topic_basis (
     ticket TEXT NOT NULL, topic TEXT NOT NULL, source TEXT NOT NULL, message TEXT NOT NULL,
     revision TEXT NOT NULL, actor TEXT NOT NULL, at TEXT NOT NULL, active INTEGER NOT NULL,
@@ -23,7 +21,7 @@ export function openTopicContext(db: DatabaseSync, feishu: {
   const webMessage = (topic: string, row: Row): TopicMessage => ({ ...row, topic, source: 'web', revision: digest(row) });
   function read(project: string, ref: Pick<TopicContextRef, 'source' | 'id' | 'topic'>) {
     const row = ref.source === 'web' ? db.prepare(webQuery + ' AND m.id=?').get(project, 'topic:' + ref.topic, ref.id) as Row | undefined : undefined;
-    const value = ref.source === 'web' ? row && webMessage(ref.topic, row) : feishu.read(project, ref.topic, ref.id, ref.source);
+    const value = ref.source === 'web' && row ? webMessage(ref.topic, row) : undefined;
     if (value && canUse(project, value.actor, value.text)) return value;
   }
   function confirmed(ticket: string, project: string, topic: string) {
@@ -37,7 +35,7 @@ export function openTopicContext(db: DatabaseSync, feishu: {
   function view(ticket: string, project: string, topic: string) {
     const basis = confirmed(ticket, project, topic);
     const rows = (db.prepare(webQuery + ' ORDER BY m.rowid DESC LIMIT 16').all(project, 'topic:' + topic) as Row[]).map(row => webMessage(topic, row));
-    const recent = [...rows, ...feishu.recent(project, topic)].filter(row => canUse(project, row.actor, row.text))
+    const recent = rows.filter(row => canUse(project, row.actor, row.text))
       .sort((a, b) => a.at.localeCompare(b.at) || a.id.localeCompare(b.id)).slice(-12);
     return { basis, recent };
   }

@@ -1,5 +1,7 @@
 # Contractor 对标分析：LobeHub · PaperClip · Super · AutoLoop
 
+> 此文记录当时版本的测试与评估。现行账号、消息与部署方式见[移动工作台](MOBILE.md)。
+
 2026 年 11 月 21 日。以当前代码与现有测试台为基准，对照四个 Harness 类产品的公开资料与随仓库内置的上游源码，梳理 Contractor 后端与前端的差距、阻断性问题与建议优先级。本文只做分析，不包含代码改动。
 
 参考资料：LobeHub 官方 changelog（v2.x 任务与设备部分）、LobeHub Super-Agent 实践复盘文章、PaperClip 官方产品页与仓库文档、`upstream/superagent` 的 domain/panel 文档、`upstream/autoloop` README、`docs/FRONTEND-BACKEND-AUDIT-2026-11-21.md` 与 `docs/PRODUCT-CAPABILITY-MAP.md`。

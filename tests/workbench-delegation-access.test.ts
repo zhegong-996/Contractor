@@ -32,7 +32,6 @@ test('受限子单单独授权，旧执行退出后接续，两项齐备才出�
   const roles = ['summary', 'rules', 'delivery'];
   const cfg = settingsSchema.parse({
     workbenchPublicUrl: 'https://suite.example',
-    feishu: { profile: 'fixture', appId: 'app', botId: 'ou_bot', decisionCards: true },
     projects: [{ id: 'store', title: '门店', members: ['product', 'engineering'], maintainers: ['product'] }],
     functions: roles.map(id => ({ id, title: id })),
     agents: roles.map(id => ({
@@ -42,19 +41,8 @@ test('受限子单单独授权，旧执行退出后接续，两项齐备才出�
     })),
   });
   cfg.agents.push({ ...cfg.agents.find(a => a.id === 'delivery')!, id: 'delivery-backup', title: '交付核对接续' });
-  const sent: string[] = [], updated: string[] = [];
-  const work = await openCollaboration(cfg, auth, undefined, {
-    async send(target, _key, body) {
-      assert.ok('user' in target);
-      sent.push(body);
-      return { ref: 'om_inbox', chat: 'oc_inbox' };
-    },
-    async update(ref, body) { assert.equal(ref, 'om_inbox'); updated.push(body); },
-  });
+  const work = await openCollaboration(cfg, auth);
   t.after(async () => { await work.close(); await rm(state, { recursive: true, force: true }); });
-  const account = { provider: 'feishu' as const, namespace: 'app', id: 'ou_product', label: 'product' };
-  assert.ok(work.proveAccount(work.accountProof('product', 'feishu').command.split(' ')[1]!, account));
-  work.confirmAccount('product', 'feishu', account);
   const material = (title: string, visibility: 'project' | 'restricted') => work.addKnowledge('product', 'store',
     { title, visibility, kind: 'reference', body: '测试资料 ' + title, conditions: '联调' });
   const publicRules = material('公开规则', 'project');
@@ -137,16 +125,10 @@ test('受限子单单独授权，旧执行退出后接续，两项齐备才出�
   const summary = await until(() => get(parent).result);
   assert.ok(get(parent).requiredChildren.every(row => row.ready));
   assert.equal(get(parent).runs.length, 2);
-  const cardNeedle = '验收当前版本 · ' + parent.slice(0, 8);
-  await until(() => updated.at(-1)?.includes(cardNeedle));
-  assert.equal(sent.length, 1);
-  assert.equal(updated.filter(body => body.includes(cardNeedle)).length, 1);
   work.changeAccess('product', delivery, renewal.id, 'revoked');
   assert.equal(get(parent).result, undefined);
   assert.equal(work.executionSnapshot('product', parent, summary.run).readable, false);
   await assert.rejects(accept(parent, summary.revision), { status: 409 });
-  await until(() => !!updated.at(-1) && !updated.at(-1)!.includes(cardNeedle));
-  assert.equal(sent.length, 1);
   assert.equal(get(parent).runs.length, 2);
 
   const recovery = { nonce: randomUUID(), reason: '恢复挂起的汇总', version: 1 };
@@ -183,9 +165,6 @@ test('受限子单单独授权，旧执行退出后接续，两项齐备才出�
   assert.deepEqual(results.map(({ child, version }: { child: string; version: number }) => [child, version]), [[rules, 1], [delivery, 2]]);
   assert.ok(!context?.events.some(event => event.type === 'task.previous-output'));
   assert.equal(work.needsYou('product').filter(row => row.ticket === parent && row.kind === 'acceptance').length, 1);
-  await until(() => updated.at(-1)?.includes(cardNeedle));
-  assert.equal(sent.length, 1);
-  assert.equal(updated.filter(body => body.includes(cardNeedle)).length, 2);
   // A second parent checks a real role-preserving handoff while the sibling has already finished.
   const secondStart = work.start('product', { project: 'store', agent: 'summary', title: '门店推荐理由 · 子单交接', request: '核对两项',
     priority: 'normal', nonce: randomUUID(), material: [publicRules, privateDelivery] });

@@ -7,7 +7,7 @@ import { copyLedgerFile, destination, fileTarget, ledger, regular, staged, withS
 import { stageDevelopmentWorktrees } from './development-migration.ts';
 
 const common = ['orchestrator.sqlite', 'console/accounts.json', 'secrets.json'];
-const optional = ['console/rbac_policy.csv', 'console/console-audit.jsonl', 'devices/host.key', 'feishu-ingress/inbox.sqlite'];
+const optional = ['console/rbac_policy.csv', 'console/console-audit.jsonl', 'devices/host.key'];
 const autoLoop = 'autoloop/hub.db';
 const autoLoopKey = 'autoloop/master.key';
 const contractor = 'dispatch/hub.sqlite';

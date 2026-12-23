@@ -130,7 +130,7 @@ export function openDispatchWorkflow(store: Pick<SuperAgentStore, 'db' | 'atomic
       deliveryTemplate: template ?? null, productCases: productCases.length ? productCases : undefined,
       reusedAcceptance, priority: input.priority, parent: input.parent,
       measure: input.measure, reusedLesson: input.reusedLesson, topic, recall: recalled.map(entry => entry.id),
-      personal: input.personal, device, goal: input.goal, consultation, ...(consultation?.account && { channelActor: consultation.account }),
+      personal: input.personal, device, goal: input.goal, consultation,
       ...(octopGrant && { octop: octopGrant }),
     } };
     engine.receive(trigger);

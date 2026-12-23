@@ -12,7 +12,6 @@ function decisionRoute(d: Decision) {
     const tab = d.kind === 'access' ? 'context' : d.kind === 'acceptance' ? 'verification' : d.kind === 'delivery' ? 'delivery' : 'activity';
     return workFromInbox(routeFor(d.project, 'work', d.ticket, tab), d.project, d.id, d.acceptanceRevision);
   }
-  if (d.kind === 'discussion') return routeFor(d.project, 'project', d.subject, 'discussion');
   if (d.kind === 'budget') return routeFor(d.project, 'project', undefined, 'usage');
 }
 

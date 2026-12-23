@@ -55,7 +55,7 @@ test('自研调度器重启后只恢复原租约，断线不释放，停止回�
   assert.equal(hub.claimNext('second-node', 'other-request'), null);
 });
 
-test('独立账本重启后群整理只补最新周期', t => {
+test('独立账本重启后定时整理只补最新周期', t => {
   const dir = mkdtempSync(path.join(os.tmpdir(), 'contractor-schedule-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   let time = Date.parse('2026-11-19T02:00:00Z');

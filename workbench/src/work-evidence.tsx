@@ -57,22 +57,3 @@ export function DeliveryVerification({ ticket, revision, verification }: {
     </div>}
   </section>;
 }
-
-const channels = { feishu: '飞书', dingtalk: '钉钉', wecom: '企业微信', weixin: '微信', telegram: 'Telegram', discord: 'Discord', qq: 'QQ' };
-const receipts = {
-  sent: { label: '平台已确认', tone: 'green' },
-  waiting: { label: '等待回传', tone: 'neutral' },
-  confirming: { label: '确认中', tone: 'amber' },
-  unconfirmed: { label: '回传未确认', tone: 'amber' },
-} as const;
-
-export function ChannelReceipt({ receipt }: { receipt: NonNullable<Ticket['channelReturn']> }) {
-  const status = receipts[receipt.state];
-  return <div className="record-row" aria-label="原会话回传">
-    <span>{channels[receipt.channel]} · 原会话回传</span>
-    <Pill tone={status.tone}>{status.label}</Pill>
-    {receipt.form && <span>{receipt.form === 'card' ? '卡片' : '消息'}</span>}
-    {receipt.acknowledgedAt && <time>{date(receipt.acknowledgedAt, true)}</time>}
-    {receipt.state === 'unconfirmed' && <span>可在工作台查看完整回复。</span>}
-  </div>;
-}

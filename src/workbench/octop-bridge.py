@@ -6,21 +6,6 @@ from collections import Counter
 from datetime import datetime, timezone
 
 
-def gateway(data):
-    from octop_gateway.channels.feishu import FeishuChannel, FeishuConfig
-
-    channel = FeishuChannel(config=FeishuConfig(app_id=data["namespace"]), processor=lambda _: None,
-                            channel_id=data["namespace"])
-    incoming = channel.parse_inbound({
-        "sender": {"sender_id": data["sender"], "sender_type": "user"}, "chat_id": data["chat"],
-        "chat_type": "group", "thread_id": data["thread"], "message_id": data["id"],
-        "message_type": "text", "content": json.dumps({"text": data["text"]}),
-    })
-    return {"text": incoming.text, "chat": incoming.metadata["chat_id"],
-            "thread": incoming.channel_subject.subject_id, "namespace": incoming.channel_id,
-            "id": incoming.metadata["message_id"], "sender": incoming.metadata["sender_id"]}
-
-
 def search_terms(text):
     # Octop's unicode61 tokenizer treats a run of Han characters as one token.
     chunks = re.findall(r"[\u3400-\u9fff]+|[a-z0-9]+", text.lower())
@@ -75,7 +60,7 @@ if __name__ == "__main__":
 
             result = execute(payload)
         else:
-            result = {"gateway": gateway, "memory": memory,
+            result = {"memory": memory,
                 "health": lambda _: {"ready": memory({"query": "contractorhealthcheck", "entries": []}) == []}}[op](payload)
         print(json.dumps(result, ensure_ascii=False), flush=True)
     except Exception as error:

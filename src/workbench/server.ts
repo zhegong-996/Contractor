@@ -13,8 +13,6 @@ import path from 'node:path';
 import { z } from 'zod';
 import { requirePersistentStateDir, root, runtime } from '../config.ts';
 import { ConsoleAuth, CONSOLE_ROLES, consoleCookieName } from '../console-auth.ts';
-import { command } from '../commands.ts';
-import { sendFeishu } from '../upstream.ts';
 import { loadSettings, title } from './config.ts';
 import { openCollaboration } from './collaboration.ts';
 import { WorkbenchError } from './errors.ts';
@@ -22,27 +20,19 @@ import { measureSchema, observationSchema } from './learning.ts';
 import type { PlatformActor } from './channel-links.ts';
 import { commitSha, deploymentSelectionSchema } from './github-delivery.ts';
 import { githubRepository, referenceSchema, resourceSource, topicInputSchema } from './project-resources.ts';
-import { feishuTopicTransport } from './feishu-topics.ts';
-import { feishuCardTransport } from './feishu-cards.ts';
 import { openIntake } from './intake.ts';
 import { watchFigmaKnowledge } from './knowledge-sources.ts';
 import { localDeviceKey } from './devices.ts';
 import { runnerConnectInput, runnerRequestId, runnerSecret } from './runner-connection.ts';
 import { runnerConnectPage } from './runner-connect-page.ts';
 import { pointLimitInput, pointPolicyUpdate, pointScopeInput } from './token-points.ts';
-import { imTopicTag, octopIMNativeId } from './octop-im-contract.ts';
 import { acquireStateLease } from './state-lease.ts';
-import { notificationGuard } from './notification-guard.ts';
 import { permissionAdmin } from './permission-admin.ts';
-import { AccountRecovery } from './account-recovery.ts';
-import { feishuActivationName } from './account-activation.ts';
 import { engineeringTeamInput, modelProvider, modelServiceUpdate, projectRoutingUpdate } from './operations-settings.ts';
 import { assistantUpdate, routerPlanChange } from './platform-assistant.ts';
 import { assistantSkillChange } from './assistant-harness.ts';
 import { personalAgentInput } from './personal-agent.ts';
-import { imLoginCookie, imQrCookie, imReturnPath, withIMStatus } from './im-login.ts';
 import { workerHarnessUpdate } from './worker-harness.ts';
-import { imAvatarOrigins, imProvider, imProviderNames } from './im-login-providers.ts';
 import { profileUpdate } from './member-profile.ts';
 import { captureFormats, humanCheckInput, manualCasesInput, productCaptureInput } from './product-verification.ts';
 import { regressionCaseInput, regressionCompareInput } from './regression-review.ts';
@@ -73,8 +63,8 @@ const username = z.string().regex(/^[a-zA-Z0-9_-]{2,32}$/);
 const newPassword = z.string().min(8).max(300);
 const projectMemberRole = z.enum(['collaborator', 'reader']);
 const prose = z.string().trim().min(1).max(3500);
-const provider = z.enum(['feishu', 'github', 'octop']);
-const accountRef = z.object({ provider, namespace: z.string().min(1).max(180), id: octopIMNativeId });
+const provider = z.literal('github');
+const accountRef = z.object({ provider, namespace: z.string().min(1).max(180), id: z.string().min(1).max(180) });
 const githubUrl = z.url({ protocol: /^https$/, hostname: /^github\.com$/ });
 const knowledgeRevision = z.string().regex(/^[a-f0-9]{64}$/);
 const knowledgeRef = z.object({ id, revision: knowledgeRevision }).strict();
@@ -92,14 +82,6 @@ const channelDecision = z.discriminatedUnion('action', [
   z.object({ action: z.literal('topic'), topic: id }),
   z.object({ action: z.literal('dismiss') }),
 ]);
-const selectedMessage = { message: id.optional() };
-const discussionDecision = z.discriminatedUnion('action', [
-  z.object({ action: z.literal('project'), ...selectedMessage }).strict(),
-  z.object({ action: z.literal('topic'), topic: id, ...selectedMessage }).strict(),
-  z.object({ action: z.literal('link'), ticket: id, ...selectedMessage }).strict(),
-  z.object({ action: z.literal('create'), agent: id.optional(), topic: id.optional(), ...selectedMessage }).strict(),
-  z.object({ action: z.literal('dismiss'), ...selectedMessage }).strict(),
-]);
 const settingsRoutes = {
   start: z.object({ project: id, title, request: prose, nonce, material: materials.default([]),
     resources: z.array(z.string().max(180)).max(12).default([]), target: z.string().max(180).optional(), topic: id.optional(),
@@ -115,9 +97,6 @@ const settingsRoutes = {
   access: z.object({ entry: id, reason: prose }).strict(),
   changeAccess: z.object({ state: z.enum(['granted', 'revoked']), hours: z.number().int().min(1).max(168).optional() }).strict(),
   publish: z.object({ revision: knowledgeRevision, replaces: knowledgeRef.optional() }).strict(),
-  trigger: z.object({ revision: z.string().min(1), keywords: z.array(z.string().trim().min(1).max(60)).max(20).default([]),
-    sensitivity: z.enum(['strict', 'balanced', 'open']).default('balanced'),
-    silenceMinutes: z.number().int().min(0).max(10080).default(0), mentionAlways: z.boolean().default(true) }).strict(),
 };
 
 function json(res: ServerResponse, status: number, body: unknown) {
@@ -177,27 +156,22 @@ async function serve(release: () => void) {
     catch { return { state: 'unavailable' as const, mode: 'local' as const, checkedAt: Date.now() }; }
   };
   const plugins = new PluginHost();
-  const outbound = notificationGuard(configuredEnv('CONTRACTOR_PAUSE_NOTIFICATIONS') === '1',
-    configuredEnv('CONTRACTOR_TEST_DINGTALK_CONNECTOR'), configuredEnv('CONTRACTOR_TEST_FEISHU_REPLY'));
   const deviceKey = Buffer.from(await localDeviceKey(), 'hex');
-  const feishu = config.feishu;
-  const recoveryUrl = feishu && config.crossChannel ? 'https://applink.feishu.cn/client/bot/open?appId=' + encodeURIComponent(feishu.appId) : undefined;
-  const verifyActivation = !config.imLogin && recoveryUrl && feishu ? (sender: PlatformActor) => feishuActivationName(feishu.profile, sender) : undefined;
-  const recoveryCode = z.string().regex(/^[a-f0-9]{32}$/);
-  const activationRequest = z.object({ id: recoveryCode, token: z.string().regex(/^[a-f0-9]{64}$/) }).strict();
   let work: Awaited<ReturnType<typeof openCollaboration>> | undefined;
-  const recovery = new AccountRecovery((sender, at) => work?.channelMember(sender, at),
-    name => auth.listAccounts().some(row => !row.disabled && row.username === name && !!row.passwordHash));
   let accessAdmin: ReturnType<typeof permissionAdmin> | undefined;
   let intake: Awaited<ReturnType<typeof openIntake>> | undefined;
-  const channelAccounts = config.crossChannel || config.octop?.channels?.length;
+  const channelAccounts = !!config.github;
   let available = false;
   const connectionUrl = config.runnerConnectUrl && new URL(config.runnerConnectUrl);
   const publicWorkbench = config.workbenchPublicUrl ? new URL(config.workbenchPublicUrl) : undefined;
-  const sessionFor = (req: IncomingMessage) => auth.sessionFromRequest(req.headers.cookie, work?.imLogin.allowsSession);
+  const sessionFor = (req: IncomingMessage) => auth.sessionFromRequest(req.headers.cookie);
   const staticRoot = configuredEnv('CONTRACTOR_UI_DIR') ?? path.join(root, 'dist', 'workbench');
   if (!path.isAbsolute(staticRoot)) throw new Error('CONTRACTOR_UI_DIR 须为前端构建产物的绝对路径。');
   const assets = new Map([
+    ['/manifest.webmanifest', [path.join(staticRoot, 'manifest.webmanifest'), 'application/manifest+json']],
+    ['/sw.js', [path.join(staticRoot, 'sw.js'), 'text/javascript']],
+    ['/contractor-192.png', [path.join(staticRoot, 'contractor-192.png'), 'image/png']],
+    ['/contractor-512.png', [path.join(staticRoot, 'contractor-512.png'), 'image/png']],
     ['/', [path.join(staticRoot, 'index.html'), 'text/html'] ],
     ['/licenses/components', [path.join(staticRoot, 'component-licenses.txt'), 'text/plain']],
     ['/licenses/browser-dependencies', [path.join(staticRoot, 'browser-dependency-licenses.txt'), 'text/plain']],
@@ -285,20 +259,17 @@ async function serve(release: () => void) {
     try {
       const url = new URL(req.url ?? '/', 'http://127.0.0.1');
       const confirmation = /^\/runner\/connect\/([a-f0-9-]+)$/.exec(url.pathname);
-      const runnerOrigin = connectionUrl && (config.imLogin && publicWorkbench && req.headers.host === publicWorkbench.host
+      const runnerOrigin = connectionUrl && (publicWorkbench && req.headers.host === publicWorkbench.host
         ? publicWorkbench : req.headers.host === connectionUrl.host ? connectionUrl : undefined);
       if (confirmation && runnerOrigin) {
         if (!work) throw new WorkbenchError('工作台正在启动。', 503);
         res.setHeader('referrer-policy', 'same-origin');
         const requestId = runnerRequestId.parse(confirmation[1]);
-        const login = work.imLogin.browser(runnerOrigin.origin);
-        const oauth = login.ready && login.origin && login.provider ? { label: imProviderNames[login.provider],
-          url: login.origin + '/api/auth/im/start?next=' + encodeURIComponent(url.pathname) } : undefined;
         const page = (status: number, view?: ReturnType<NonNullable<typeof work>['deviceEnrollment']>, error?: string) => {
           const nonce = randomBytes(18).toString('base64');
           res.setHeader('content-security-policy', "default-src 'none'; style-src 'nonce-" + nonce + "'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'");
           res.writeHead(status, { 'content-type': 'text/html; charset=utf-8' }).end(runnerConnectPage(nonce, view, error, {
-            oauth, password: login.legacyPassword, workbench: publicWorkbench?.href ??
+            workbench: publicWorkbench?.href ??
               (runnerOrigin.protocol === 'http:' ? 'http://127.0.0.1:' + config.port + '/' : runnerOrigin.href),
             expired: status === 404,
           }));
@@ -314,10 +285,7 @@ async function serve(release: () => void) {
           return;
         }
         if (req.method === 'GET') {
-          const status = url.searchParams.get('im');
-          const notice = status === 'pending' ? '已提交开通申请。获批后，请回到此链接重新授权登录。'
-            : status ? '授权未完成，请重新登录或联系平台管理员。' : undefined;
-          page(200, actor ? enrollment : undefined, actor ? undefined : notice);
+          page(200, actor ? enrollment : undefined, undefined);
           return;
         }
         if (req.method !== 'POST' || req.headers.origin !== runnerOrigin.origin
@@ -325,7 +293,6 @@ async function serve(release: () => void) {
           throw new WorkbenchError('请在设备确认页面操作。', 403);
         const form = new URLSearchParams(await requestText(req, 4096));
         if (form.get('action') === 'login') {
-          if (!login.legacyPassword) throw new WorkbenchError('请使用工作台配置的企业登录方式。', 403);
           const username = id.parse(form.get('username'));
           const password = z.string().max(300).parse(form.get('password'));
           try {
@@ -350,20 +317,13 @@ async function serve(release: () => void) {
         return;
       }
       if (req.method === 'GET' && ['/health', '/health/integrations'].includes(url.pathname)) {
-        const subscription = feishu && (intake?.messages() ?? { state: 'connecting' });
         const knowledge = await checkKnowledge();
         const github = intake?.github() ?? [];
-        const cardStatus = intake?.cards();
-        const im = intake?.imStatus() ?? [];
-        const transportReady = (status: { state: string; busHealth?: string } | undefined) => status?.state === 'ready' && status.busHealth !== 'unavailable';
-        const integrationsReady = available && knowledge.state !== 'unavailable' && github.every(repo => repo.state === 'ready')
-          && (!feishu || transportReady(subscription)) && (!feishu?.decisionCards || transportReady(cardStatus))
-          && im.every(channel => channel.ready && !channel.inbox.overdue) && !intake?.backlog()?.overdue;
+        const integrationsReady = available && knowledge.state !== 'unavailable' && github.every(repo => repo.state === 'ready');
         const ready = url.pathname.endsWith('/integrations') ? integrationsReady : available;
         json(res, ready ? 200 : 503, { ready, workbenchReady: available, integrationsReady, knowledge, github: github.map(({ state }) => ({ state })),
-          notificationsPaused: outbound.paused, release: configuredEnv('CONTRACTOR_RELEASE_ID'),
-          engine: 'superagent', executor: config.executionRuntime, feishu: subscription, feishuCards: cardStatus, feishuInbox: intake?.backlog(),
-          im: im.map(({ ready, inbox }) => ({ ready, inbox })) });
+          release: configuredEnv('CONTRACTOR_RELEASE_ID'),
+          engine: 'superagent', executor: config.executionRuntime });
         return;
       }
       if (req.method === 'GET' && url.pathname === '/favicon.ico') { res.writeHead(204).end(); return; }
@@ -394,15 +354,14 @@ async function serve(release: () => void) {
         if (url.pathname === '/') {
           const nonce = randomBytes(18).toString('base64');
           // The startup recovery script and component styles are scoped to this document.
-          const scanFrame = work?.imLogin.qrOrigin() ?? "'none'";
-          res.setHeader('content-security-policy', `default-src 'self'; script-src 'self' 'nonce-${nonce}'; style-src 'self' 'nonce-${nonce}'; img-src 'self' blob: ${imAvatarOrigins.join(' ')}; frame-src ${scanFrame}; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`);
+          res.setHeader('content-security-policy', `default-src 'self'; script-src 'self' 'nonce-${nonce}'; style-src 'self' 'nonce-${nonce}'; img-src 'self' blob: data:; frame-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`);
           res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' })
             .end(bytes.toString('utf8').replaceAll('WORKBENCH_STYLE_NONCE', nonce));
         } else {
           if (compressed) res.setHeader('content-encoding', 'br');
           if (bundled && /-[\w-]{8}\.(js|css|webp)$/.test(bundled[1]!))
             res.setHeader('cache-control', 'private, max-age=31536000, immutable');
-          res.writeHead(200, { 'content-type': file[1] === 'image/webp' ? file[1] : file[1] + '; charset=utf-8' }).end(bytes);
+          res.writeHead(200, { 'content-type': file[1]?.startsWith('image/') ? file[1] : file[1] + '; charset=utf-8' }).end(bytes);
         }
         return;
       }
@@ -425,89 +384,16 @@ async function serve(release: () => void) {
         json(res, 200, await work.receiveSourceHook(item, action, await body(req, 32768), token));
         return;
       }
-      if (post && view === 'auth' && item === 'im' && action === 'qr' && !reference) {
-        if (browserOrigin !== publicWorkbench?.origin || req.headers.origin !== browserOrigin)
-          throw new WorkbenchError('请从团队工作台获取登录二维码。', 403);
-        const { next } = z.object({ next: z.string().max(750).optional() }).strict().parse(await body(req));
-        res.setHeader('cache-control', 'no-store');
-        if (sessionFor(req)) {
-          json(res, 200, { signedIn: true, to: imReturnPath(next ?? null) });
-          return;
-        }
-        const { provider, frame, location, state, proof, maxAge } = work.imLogin.beginQr(next ?? null);
-        res.setHeader('set-cookie', browserCookie(imQrCookie(state) + '=' + proof, browserOrigin, '/api/auth/im/callback') + '; Max-Age=' + maxAge);
-        json(res, 200, { signedIn: false, provider, frame, location, maxAge });
+      if (post && view === 'account' && item === 'activate' && parts.length === 2) {
+        if (sessionFor(req)) throw new WorkbenchError('请退出当前账号，再打开邀请链接。', 409);
+        const input = z.object({ token: z.string().regex(/^[0-9a-f]{64}$/), password: newPassword }).strict().parse(await body(req));
+        const name = await accessAdmin!.activate(input.token, input.password);
+        const { cookie } = auth.login(name, input.password);
+        res.setHeader('set-cookie', sessionCookies(cookie, browserOrigin));
+        json(res, 200, { username: name });
         return;
       }
-      if (get && view === 'auth' && item === 'im' && action === 'start' && !reference) {
-        const login = work.imLogin.browser(browserOrigin);
-        const next = url.searchParams.get('next');
-        if (!login.ready || !login.origin) throw new WorkbenchError('当前工作台尚未启用企业登录。', 409);
-        if (!login.onTeamAddress) {
-          const destination = new URL(url.pathname, login.origin);
-          if (next) destination.searchParams.set('next', next.slice(0, 751));
-          redirect(res, destination.href);
-          return;
-        }
-        if (sessionFor(req)) {
-          redirect(res, imReturnPath(next));
-          return;
-        }
-        const start = work.imLogin.begin(next, /wxwork/i.test(req.headers['user-agent'] ?? ''));
-        res.setHeader('set-cookie', browserCookie(imLoginCookie + '=' + start.proof, browserOrigin, '/api/auth/im/callback') + '; Max-Age=' + start.maxAge);
-        redirect(res, start.location);
-        return;
-      }
-      if (get && view === 'auth' && item === 'im' && action === 'callback' && !reference) {
-        if (!publicWorkbench || browserOrigin !== publicWorkbench.origin) throw new WorkbenchError('请使用企业登录配置的回调地址。', 403);
-        const origin = publicWorkbench.origin;
-        const qrCookie = imQrCookie(url.searchParams.get('state'));
-        const qrProof = qrCookie && cookieValue(req, qrCookie);
-        const result = await work.imLogin.finish(url.searchParams, qrProof ?? cookieValue(req, imLoginCookie) ?? cookieValue(req, formerName(imLoginCookie)), link =>
-          sessionFor(req)?.username === link.member && auth.sessionBinding(req.headers.cookie) === link.fingerprint
-        ).catch(() => ({ status: 'expired', to: '/' }) as const);
-        const usedCookie = qrProof ? qrCookie : 'status' in result && result.status === 'expired' ? undefined : imLoginCookie;
-        const cookies = usedCookie ? [browserCookie(usedCookie + '=', origin, '/api/auth/im/callback') + '; Max-Age=0'] : [];
-        let status: string;
-        if ('status' in result) status = result.status;
-        else {
-          const { identity, link } = result;
-          const binding = identity.channel && work.loginChannelBinding(identity.channel);
-          const existing = auth.externalOwner(identity);
-          const channelMember = binding?.member;
-          if (binding?.conflict || existing && channelMember && existing.username !== channelMember) status = 'conflict';
-          else if (link) {
-            if (channelMember && channelMember !== link.member || !auth.linkExternalAccount(link.member, identity)) status = 'conflict';
-            else {
-              if (identity.channel) work.bindActivation(link.member, identity.channel);
-              work.imLogin.dropRegistration(identity.subject);
-              status = 'linked';
-            }
-          } else {
-            const account = existing ?? (channelMember ? auth.listAccounts().find(row => row.username === channelMember) : undefined);
-            if (!account && !channelMember) status = work.imLogin.requestRegistration(result.provider, identity);
-            else if (!account || account.disabled) status = 'blocked';
-            else if (!existing && !auth.linkExternalAccount(account.username, identity)) status = 'conflict';
-            else {
-              const session = auth.loginExternal(identity);
-              if (session) {
-                work.imLogin.dropRegistration(identity.subject);
-                auth.logout(req.headers.cookie);
-                cookies.push(...sessionCookies(session.cookie, origin));
-                res.setHeader('set-cookie', cookies);
-                redirect(res, result.to);
-                return;
-              }
-              status = 'blocked';
-            }
-          }
-        }
-        res.setHeader('set-cookie', cookies);
-        redirect(res, withIMStatus(result.to, status));
-        return;
-      }
-      if (post && view === 'login') {
-        if (!work.imLogin.legacyPassword()) throw new WorkbenchError('请使用工作台配置的企业登录方式。', 403);
+      if (post && view === 'login' && parts.length === 1) {
         const input = z.object({ username: id, password: z.string().max(300) }).parse(await body(req));
         try {
           const { cookie, session } = auth.login(input.username, input.password);
@@ -522,41 +408,11 @@ async function serve(release: () => void) {
         await runnerRequest(req, res, item);
         return;
       }
-      if (post && view === 'account' && item === 'recovery' && recoveryUrl && work.imLogin.legacyPassword()) {
-        if (action === 'start') {
-          const input = z.object({ username }).strict().parse(await body(req));
-          json(res, 200, recovery.begin(input.username));
-          return;
-        }
-        if (action === 'complete') {
-          const { code, token, password } = z.object({ code: recoveryCode, token: z.string().regex(/^[a-f0-9]{64}$/),
-            password: newPassword }).strict().parse(await body(req));
-          recovery.complete(code, token, name => auth.changePassword(name, password));
-          json(res, 200, { ok: true });
-          return;
-        }
-      }
-      if (post && view === 'account' && item === 'activation' && action === 'start' && !reference)
-        throw new WorkbenchError('新成员请通过团队主登录渠道开通。', 410);
-      if (post && view === 'account' && item === 'activation' && verifyActivation) {
-        if (action === 'status') {
-          const input = activationRequest.parse(await body(req));
-          json(res, 200, work.activation.status(input.id, input.token));
-          return;
-        }
-        if (action === 'complete') {
-          const input = activationRequest.extend({ password: newPassword }).parse(await body(req));
-          await accessAdmin!.completeActivation(input.id, input.token, input.password);
-          json(res, 200, { ok: true });
-          return;
-        }
-      }
       const session = sessionFor(req);
       const actor = session?.username;
       const account = actor ? auth.listAccounts().find(a => a.username === actor && !a.disabled) : undefined;
       if (get && view === 'session') {
-        json(res, 200, { signedIn: !!account, recoveryUrl: work.imLogin.legacyPassword() ? recoveryUrl : undefined,
-          imLogin: work.imLogin.browser(browserOrigin, account),
+        json(res, 200, { signedIn: !!account,
           org: config.org ? { id: config.org.id, name: config.org.name } : null });
         return;
       }
@@ -566,15 +422,7 @@ async function serve(release: () => void) {
         auth.logout(req.headers.cookie);
         res.setHeader('set-cookie', sessionCookies(undefined, browserOrigin));
       }
-      else if (post && view === 'account' && item === 'im-link' && !action) {
-        const fingerprint = auth.sessionBinding(req.headers.cookie);
-        if (!fingerprint || req.headers.origin !== browserOrigin || browserOrigin !== publicWorkbench?.origin)
-          throw new WorkbenchError('请在团队工作台的个人设置中绑定。', 403);
-        const { provider } = z.object({ provider: imProvider.optional() }).strict().parse(await body(req));
-        const start = work.imLogin.begin('#/account', /wxwork/i.test(req.headers['user-agent'] ?? ''), { member: actor, fingerprint, provider });
-        res.setHeader('set-cookie', browserCookie(imLoginCookie + '=' + start.proof, browserOrigin, '/api/auth/im/callback') + '; Max-Age=' + start.maxAge);
-        output = { location: start.location };
-      } else if (get && view === 'account' && item === 'profile' && !action) output = work.profiles.own(account);
+      else if (get && view === 'account' && item === 'profile' && !action) output = work.profiles.own(account);
       else if (get && view === 'account' && item === 'workers' && !action) output = work.myWorkers(actor);
       else if (get && view === 'account' && item === 'personal-agent' && !action) output = work.personalAgent(actor);
       else if (post && view === 'account' && item === 'personal-agent' && !action)
@@ -600,18 +448,6 @@ async function serve(release: () => void) {
         res.writeHead(200, { 'content-type': 'image/png', 'content-length': bytes.byteLength });
         res.end(bytes);
         return;
-      } else if (get && view === 'admin' && item === 'im-login' && !action) output = accessAdmin!.loginPolicy(actor);
-      else if (post && view === 'admin' && item === 'im-login' && !action) {
-        const input = z.object({ primary: imProvider, legacyPassword: z.boolean() }).strict().parse(await body(req));
-        output = await accessAdmin!.setLoginPolicy(actor, input.primary, input.legacyPassword);
-      } else if (post && view === 'admin' && item === 'im-registration' && action && !reference) {
-        const input = z.discriminatedUnion('action', [
-          z.object({ action: z.literal('approve'), role: z.enum(CONSOLE_ROLES) }).strict(),
-          z.object({ action: z.literal('reject') }).strict(),
-        ]).parse(await body(req));
-        const request = knowledgeRevision.parse(action);
-        if (input.action === 'approve') await accessAdmin!.approveIMRegistration(actor, request, input.role);
-        else await accessAdmin!.rejectIMRegistration(actor, request);
       } else if (get && view === 'admin' && item === 'members' && !action) output = accessAdmin!.list(actor);
       else if (get && view === 'admin' && item === 'access-audit' && !action) output = accessAdmin!.changes(actor);
       else if (get && view === 'admin' && item === 'point-budgets' && !action) output = work.platformPointBudgets(actor);
@@ -652,17 +488,10 @@ async function serve(release: () => void) {
         output = work.setModelService(actor, modelProvider.parse(action), modelServiceUpdate.parse(await body(req)));
       else if (get && view === 'admin' && item === 'service-status' && !action) {
         work.assertServices(actor);
-        const messages = intake?.messages();
-        const cards = intake?.cards();
-        output = { feishu: feishu ? messages && 'busHealth' in messages && messages.busHealth === 'unavailable' ? 'unavailable' : messages?.state ?? 'connecting' : 'disabled',
-          cards: feishu?.decisionCards ? cards && 'busHealth' in cards && cards.busHealth === 'unavailable' ? 'unavailable' : cards?.state ?? 'connecting' : 'disabled',
-          inbox: intake?.backlog(), knowledge: await checkKnowledge(), pendingReceipts: work.pendingExecutionReceipts(),
-          plugins: work.loadedPlugins(), im: intake?.imStatus() ?? [], github: intake?.github() ?? [], storage, executor: config.executionRuntime,
-          notificationsPaused: outbound.paused };
-      }
-      else if (post && view === 'admin' && item === 'activation' && action && !reference) {
-        const { role } = z.object({ role: z.enum(CONSOLE_ROLES) }).strict().parse(await body(req));
-        await accessAdmin!.approveActivation(actor, recoveryCode.parse(action), role);
+        output = { knowledge: await checkKnowledge(), storage, plugins: work.loadedPlugins(), github: intake?.github(work.githubRepositories()) ?? [] };
+      } else if (post && view === 'admin' && item === 'members' && !action) {
+        const input = z.object({ username, role: z.enum(CONSOLE_ROLES).optional() }).strict().parse(await body(req));
+        output = await accessAdmin!.invite(actor, input.username, input.role);
       } else if (post && view === 'admin' && item === 'members' && action && reference === 'role') {
         const { role } = z.object({ role: z.enum(CONSOLE_ROLES) }).strict().parse(await body(req));
         await accessAdmin!.changeRole(actor, username.parse(action), role);
@@ -673,7 +502,6 @@ async function serve(release: () => void) {
         z.object({}).strict().parse(await body(req));
         await accessAdmin!.endSessions(actor, username.parse(action));
       } else if (post && view === 'account' && item === 'password' && !action) {
-        if (!work.imLogin.legacyPassword()) throw new WorkbenchError('该工作台已使用渠道账号登录。', 403);
         const { current, password } = z.object({ current: z.string().min(1).max(300), password: newPassword }).strict().parse(await body(req));
         await accessAdmin!.changePassword(actor, current, password);
       }
@@ -719,11 +547,6 @@ async function serve(release: () => void) {
         ]).parse(await body(req));
         output = work.resolveIntake(actor, item, input);
       }
-      else if (get && view === 'discussion' && item && action === 'revisions' && reference)
-        output = await work.discussionRevisions(actor, item, reference);
-      else if (get && view === 'discussion' && item) output = work.discussionView(actor, item);
-      else if (post && view === 'discussion' && item && action === 'resolve')
-        output = work.resolveDiscussion(actor, item, discussionDecision.parse(await body(req)));
       else if (channelAccounts && get && view === 'channels') output = work.channelView(actor);
       else if (channelAccounts && post && view === 'channels' && item === 'proof') {
         const input = z.object({ provider }).parse(await body(req));
@@ -734,8 +557,8 @@ async function serve(release: () => void) {
       } else if (channelAccounts && post && view === 'channels' && item === 'unlink') {
         const input = accountRef.parse(await body(req));
         work.revokeAccount(actor, input.provider, input.namespace, input.id);
-      } else if (config.crossChannel && post && view === 'channels' && action === 'resolve') {
-        output = await work.resolveChannelFromHttp(actor, item, channelDecision.parse(await body(req)));
+      } else if (config.github && post && view === 'channels' && action === 'resolve') {
+        output = await work.resolveChannel(actor, item, channelDecision.parse(await body(req)));
       }
       else if (get && view === 'ticket' && item && action === 'topic-context' && !reference) output = work.ticketTopicContext(actor, item);
       else if (get && view === 'ticket' && item && action === 'runs' && reference)
@@ -785,13 +608,6 @@ async function serve(release: () => void) {
         const input = z.object({ nonce, title, agent: id, revision: knowledgeRevision }).strict().parse(await body(req));
         output = work.cloneOctop(actor, item, input);
       } else if (get && view === 'project' && item && action === 'usage') output = work.projectUsage(actor, item);
-      else if (get && view === 'project' && item && action === 'channels') {
-        const im = work.projectChannels(actor, item).map(channel => ({ ...channel, ready: !!intake?.octopConnected(channel.connector) }));
-        const feishuStatus = intake?.messages();
-        output = { im, feishuReady: feishuStatus?.state === 'ready' && feishuStatus.busHealth !== 'unavailable',
-          feishuHistory: work.feishuSourceStatus(actor, item), feishuTopics: work.projectFeishuTopics(actor, item), imTopics: work.projectIMTopics(actor, item),
-          feishuReply: work.canReplyToFeishuTopic(actor, item, url.searchParams.get('topic') ?? undefined) };
-      }
       else if (post && view === 'project' && item && action === 'engineering-team' && !reference)
         output = work.applyEngineeringTeam(actor, item, engineeringTeamInput.parse(await body(req)));
       else if ((get || post) && view === 'project' && item && action === 'actions' && !reference)
@@ -827,9 +643,6 @@ async function serve(release: () => void) {
               z.object({ kind: z.literal('next-version'), ticket: id, reason: z.string().trim().min(1).max(1000) }).strict(),
             ]),
           }).strict()) }).strict().parse(await body(req)));
-      else if (get && view === 'project' && item && action === 'trigger') output = work.projectTrigger(actor, item);
-      else if (post && view === 'project' && item && action === 'trigger')
-        output = work.setProjectTrigger(actor, item, settingsRoutes.trigger.parse(await body(req)));
       else if (get && view === 'project' && item && action === 'dispatch-readiness' && !reference)
         output = await work.dispatchReadiness(actor, item, z.object({ topic: id.optional(), agent: id.optional(), function: id.optional(),
           target: z.string().max(180).optional(), device: z.uuid().optional(), personal: z.literal('1').transform(() => true).optional() })
@@ -921,22 +734,12 @@ async function serve(release: () => void) {
           ? work.conversationPage(actor, item, target, page) : work.conversation(actor, item, target);
       } else if (post && view === 'project' && action === 'messages') {
         output = work.postConversation(actor, item, z.object({ nonce, text: prose, topic: id.optional(), ticket: id.optional(),
-          feishu: z.boolean().optional(), im: id.optional() }).strict().parse(await body(req)));
+           }).strict().parse(await body(req)));
       } else if (post && view === 'project' && action === 'consult') {
         output = await work.consultTopic(actor, item, z.object({ nonce, text: prose, topic: id, agents: z.array(id).min(1).max(4),
           knowledge: knowledgeRef.optional(), device: z.uuid().optional(),
           devices: z.array(z.object({ agent: id, device: z.uuid() }).strict()).min(1).max(4).optional() })
           .strict().parse(await body(req)));
-      } else if (post && view === 'project' && action === 'feishu-group') {
-        work.bindFeishuGroup(actor, item, z.object({ chat: z.string().regex(/^oc_[a-zA-Z0-9_-]{1,128}$/), label: title, topic: id.optional(),
-          shared: z.boolean().optional() }).strict().parse(await body(req)));
-      } else if (post && view === 'project' && item && action === 'feishu-topic' && !reference) {
-        const scope = { chat: z.string().regex(/^oc_[a-zA-Z0-9_-]{1,128}$/), topic: id };
-        output = await work.setFeishuTopic(actor, item, z.union([z.object({ ...scope, source: z.string().trim().min(1).max(600) }).strict(),
-          z.object({ ...scope, label: title }).strict()]).parse(await body(req)));
-      } else if (post && view === 'project' && item && action === 'im-topic' && !reference) {
-        work.setIMTopic(actor, item, z.object({ connector: id, chat: octopIMNativeId, thread: octopIMNativeId.optional(), topic: id,
-          tag: imTopicTag.optional() }).strict().parse(await body(req)));
       } else if (get && view === 'project' && item && action === 'topic-contacts' && reference) {
         output = work.topicContacts(actor, item, reference);
       } else if (post && view === 'project' && item && action === 'topic-contacts' && reference) {
@@ -954,10 +757,6 @@ async function serve(release: () => void) {
         work.createTopic(actor, item, topicInputSchema.parse(await body(req)));
       } else if (post && view === 'agent' && item) work.setAgent(actor, item, z.object({ active: z.boolean() }).parse(await body(req)).active);
       else if (post && view === 'ticket' && !item) output = work.start(actor, settingsRoutes.start.parse(await body(req)));
-      else if (post && view === 'ticket' && item && action === 'publish-feishu' && !reference)
-        output = await work.publishFeishuWork(actor, item, z.object({ chat: z.string().regex(/^oc_[a-zA-Z0-9_-]{1,128}$/) }).strict().parse(await body(req)).chat);
-      else if (post && view === 'ticket' && item && action === 'publish-im' && !reference)
-        output = work.publishIMWork(actor, item, z.object({ destination: id }).strict().parse(await body(req)).destination);
       else if (post && view === 'ticket' && item && action === 'feedback')
         output = work.voteFeedback(actor, item, z.object({ revision: knowledgeRevision, sentiment: z.enum(['up', 'down']),
           note: z.string().trim().max(1000).optional() }).strict().parse(await body(req)));
@@ -991,7 +790,7 @@ async function serve(release: () => void) {
         output = work.reofferDevelopment(actor, item, z.object({ offer: id, agent: id, reason: prose }).strict().parse(await body(req)));
       else if (post && view === 'ticket' && action === 'topic') work.setTopic(actor, item, z.object({ topic: id.optional() }).parse(await body(req)).topic);
       else if (post && view === 'ticket' && action === 'topic-context' && !reference)
-        output = work.setTicketTopicBasis(actor, item, z.object({ id, source: z.enum(['web', 'feishu', 'im']), revision: id,
+        output = work.setTicketTopicBasis(actor, item, z.object({ id, source: z.literal('web'), revision: id,
           confirmed: z.boolean() }).strict().parse(await body(req)));
       else if (post && view === 'ticket' && action === 'related') work.relateWork(actor, item, z.object({ ticket: id }).parse(await body(req)).ticket);
       else if (post && view === 'ticket' && action === 'branch') {
@@ -1057,38 +856,11 @@ async function serve(release: () => void) {
       remoteServer.listen(config.remoteRunnerPort, '127.0.0.1', resolve);
     });
     await prepareAuth();
-    const cards = feishu?.decisionCards ? feishuCardTransport(feishu.profile) : undefined;
-    const topicChannel = feishu && feishuTopicTransport(feishu.profile);
-    const collaboration = await openCollaboration(config, auth, feishu && (message => outbound.deliver(async () => {
-      const lark = (args: string[]) => command('lark-cli', ['--profile', feishu.profile, ...args, '--as', 'bot']);
-      const userId = message.channel.address.userId;
-      if (!userId) return sendFeishu({ commands: { lark } }, message);
-      await lark(['im', '+messages-send', '--user-id', userId, '--text', message.text, '--idempotency-key', message.id]);
-      return 'sent';
-    }, undefined, message)), cards ? { ...cards,
-      send: (target, key, content) => outbound.deliver(() => cards.send(target, key, content)),
-      update: (ref, content) => outbound.deliver(() => cards.update(ref, content)),
-      available: () => {
-      const status = intake?.cards();
-      return !outbound.paused && status?.state === 'ready' && status.busHealth !== 'unavailable';
-    } } : undefined, config.octop?.channels?.length ? {
-      ready: address => outbound.permits(address) && intake?.octopReady(address) === true,
-      send: (address, text, card, delivery, proactive) => outbound.deliver(async () => {
-        if (!intake) throw new Error('消息接入模块未就绪');
-        return intake.sendOctop(address, text, card, delivery, proactive);
-      }, address),
-    } : undefined, capabilities, topicChannel && { resolve: topicChannel.resolve,
-      publish: (...args) => outbound.deliver(() => topicChannel.publish(...args)),
-      reply: (...args) => outbound.deliver(() => topicChannel.reply(...args)),
-    });
-    accessAdmin = permissionAdmin(auth, collaboration, verifyActivation);
+    const collaboration = await openCollaboration(config, auth, capabilities);
+    accessAdmin = permissionAdmin(auth, collaboration);
     work = collaboration;
     intake = await plugins.mount('channel-ingress', async () => {
-      const value = await openIntake(config, collaboration, auth, {
-        verifyActivation, verifyRecovery: (code, sender, at, direct) => {
-          if (recoveryUrl) recovery.verify(code, sender, at, direct);
-        },
-      });
+      const value = await openIntake(config, collaboration);
       return { value, close: value.close };
     });
     await plugins.mount('figma-revisions', () => ({ value: undefined, close: watchFigmaKnowledge(collaboration.refreshFigma) }));
@@ -1140,28 +912,27 @@ async function body(req: IncomingMessage, limit = 65000) {
 const argv = process.argv.slice(2);
 async function initialPassword() {
   if (!process.stdin.isTTY) return readFileSync(0, 'utf8').trimEnd();
-  process.stderr.write('设置工作台口令（输入隐藏，回车确认）：');
+  process.stderr.write('设置工作台密码（输入隐藏，回车确认）：');
   const muted = new Writable({ write(_chunk, _encoding, done) { done(); } });
   const input = createInterface({ input: process.stdin, output: muted, terminal: true });
   input.once('SIGINT', () => input.close());
   try {
     for await (const line of input) return line;
-    throw new Error('已取消口令设置。');
+    throw new Error('已取消密码设置。');
   } finally { input.close(); process.stderr.write('\n'); }
 }
 const release = acquireStateLease(stateDir, 'workbench');
 try {
-  if (argv[0] === 'init-owner' || argv[0] === 'add-member') {
+  if (argv[0] === 'reset-password' || argv[0] === 'init-owner' || argv[0] === 'add-member') {
     await prepareAuth();
     const password = await initialPassword();
-    if (argv[0] === 'init-owner') await auth.bootstrapOwner(argv[1] ?? '', password);
+    if (argv[0] === 'reset-password') auth.changePassword(username.parse(argv[1]), password, 'local-console');
+    else if (argv[0] === 'init-owner') await auth.bootstrapOwner(argv[1] ?? '', password);
     else {
       const owner = auth.listAccounts().find(a => a.role === 'owner' && !a.disabled);
       if (!owner) throw new Error('请先初始化工作台所有者。');
       const role = z.enum(CONSOLE_ROLES).parse(argv[2]);
-      if (argv[3] && !/^ou_[A-Za-z0-9]+$/.test(argv[3])) throw new Error('飞书成员标识无效。');
-      if (argv[3] && auth.listAccounts().some(a => a.feishuOpenId === argv[3])) throw new Error('该飞书身份已绑定。');
-      await auth.createAccount(argv[1] ?? '', password, role, owner.username, argv[3]);
+      await auth.createAccount(argv[1] ?? '', password, role, owner.username);
     }
     console.log('本机工作台账号已保存。');
     release();

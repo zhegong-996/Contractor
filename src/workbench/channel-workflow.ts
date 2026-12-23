@@ -1,5 +1,5 @@
 import type { Trigger } from '../../upstream/superagent/src/core/index.ts';
-import { sensitiveFeishuText } from '../feishu-sources.ts';
+import { sensitiveText } from './sensitive-text.ts';
 import type { SuperAgentStore } from '../superagent-ports.ts';
 import { messageRef, type ChannelLinks, type ChannelRef, type ChannelRequest, type PendingRequest } from './channel-links.ts';
 import type { SourceEvents } from './source-events.ts';
@@ -19,11 +19,6 @@ type ChannelPorts = {
   maintain: (project: Project, actor: string) => boolean;
   relatedProjects: (from: Project, to: Project) => boolean;
   topicsFor: (project: Project) => ProjectTopic[];
-  feishuScope: (chat: string, root: unknown) => { project?: Project };
-  routeFeishuInput: (project: Project, event: ChannelRequest) => { origin: ChannelRef };
-  feishuTopic: (project: Project, chat: string, root: unknown) => string | undefined;
-  isFeishuTopicRoot: (project: Project, chat: string, root: unknown) => boolean;
-  discussionSources: (project: Project) => { externalId: string }[];
   executionDecider: (project: Project, work: Work) => string | undefined;
   routingMatch: (project: Project, actor: string, refs: ChannelRef[], explicit?: string) => { ticket?: string; reason?: string };
   mayLinkWork: (project: Project, actor: string, id: string) => boolean;
@@ -37,8 +32,8 @@ type ChannelPorts = {
 };
 
 export function openChannelWorkflow(store: Pick<SuperAgentStore, 'atomic'>, links: ChannelLinks, ports: ChannelPorts) {
-  const { projectById, workOf, projectFor, member, mayStart, maintain, relatedProjects, topicsFor, feishuScope, routeFeishuInput,
-    feishuTopic, isFeishuTopicRoot, discussionSources, executionDecider, routingMatch, mayLinkWork, linkOrigin, start, selectAgent,
+  const { projectById, workOf, projectFor, member, mayStart, maintain, relatedProjects, topicsFor,
+    executionDecider, routingMatch, mayLinkWork, linkOrigin, start, selectAgent,
     reply, askHuman, closeDecision, audit } = ports;
 
   function openChannelTicket(event: ChannelRequest, actor: string, refs: ChannelRef[], confirmedBy?: string, topic?: string,
@@ -60,28 +55,19 @@ export function openChannelWorkflow(store: Pick<SuperAgentStore, 'atomic'>, link
 
   function receiveChannel(event: ChannelRequest, reference?: ChannelRef | string | null) {
     return store.atomic(() => {
+      if (event.sender.provider !== 'github' || event.trigger.source !== 'github') return { status: 'denied' as const };
       if (links.seen(event.trigger.id)) return { status: 'duplicate' as const };
       const actor = links.member(event.sender, event.trigger.at);
       const project = projectById.get(event.project);
       if (!actor || !project || !member(project, actor)) return { status: 'unbound' as const };
       if (!event.trigger.human || !mayStart(project, actor)) return { status: 'denied' as const };
-      if (event.sender.provider === 'feishu') {
-        const chat = String(event.trigger.meta.chatId);
-        const root = event.trigger.meta.rootId ?? event.trigger.meta.threadId ?? event.trigger.meta.messageId;
-        const target = feishuScope(chat, root).project;
-        if (!event.trigger.meta.direct && target && target.id !== project.id) return { status: 'denied' as const };
-        const origin = routeFeishuInput(project, event).origin;
-        const parent = event.trigger.meta.parentId ?? event.trigger.meta.rootId;
-        event = { ...event, origin, topic: feishuTopic(project, chat, root) ?? event.topic,
-          parentMessage: isFeishuTopicRoot(project, chat, parent) ? undefined : event.parentMessage };
-      }
       const record = (outcome: { ticket: string } | { reason: string }) => {
         links.record({ ...event, reference: reference ?? undefined }, actor, outcome);
         if (event.revision) links.revise(event.trigger.id, event.revision, event.trigger.text, false);
       };
       const pending = (reason: string) => {
         record({ reason });
-        askHuman(project, { kind: 'channel', subject: event.trigger.id, title: '有一条跨渠道请求需要确认归属', detail: reason });
+        askHuman(project, { kind: 'channel', subject: event.trigger.id, title: '有一条 GitHub 请求需要确认归属', detail: reason });
         return { status: 'pending' as const };
       };
       const observed = ports.sourceEvents.observed(project.id, event.sender.provider, event.trigger.id, event.revision);
@@ -90,14 +76,13 @@ export function openChannelWorkflow(store: Pick<SuperAgentStore, 'atomic'>, link
         const refs = [event.origin, ...(event.parentMessage ? [event.parentMessage] : []),
           ...(reference && typeof reference !== 'string' ? [reference] : [])];
         const proposal = routingMatch(project, actor, refs, typeof reference === 'string' ? reference : undefined);
-        const conflict = !!proposal.reason || reference === null || !!event.recovered ||
+        const conflict = !!proposal.reason || reference === null ||
           (proposal.ticket ? !!(event.topic && workOf(proposal.ticket)?.topic && workOf(proposal.ticket)?.topic !== event.topic)
             : typeof reference !== 'object' || !!(reference?.project && reference.project !== project.id)
               || !selectAgent(project, event.topic, event.agent));
         ports.sourceEvents.observing(project, event.sender.provider, event.trigger.id, event.trigger.at, event.topic, event.revision, conflict);
         return { status: conflict ? 'would_review' as const : 'would_attach' as const };
       }
-      if (event.recovered) return pending('飞书补读找回原命令，请核对原话题后确认。');
       if (reference === null) return pending('引用无法核对，需由项目维护人确认。');
       const refs = [event.origin, ...(event.parentMessage ? [event.parentMessage] : []), ...(reference && typeof reference !== 'string' ? [reference] : [])];
       const matched = routingMatch(project, actor, refs, typeof reference === 'string' ? reference : undefined);
@@ -129,47 +114,23 @@ export function openChannelWorkflow(store: Pick<SuperAgentStore, 'atomic'>, link
   }
 
   function mayReviewChannel(project: Project, actor: string, pending: PendingRequest) {
-    const recovered = pending.request.recovered;
-    if (recovered) {
-      const history = project.discussion?.history;
-      if (!history || !maintain(project, history.member) || history.appId !== pending.request.sender.namespace
-        || !discussionSources(project).some(ref => ref.externalId === pending.request.trigger.meta.chatId)
-        || links.member(pending.request.sender, pending.request.trigger.at) !== pending.member || !mayStart(project, pending.member)) return false;
-    }
-    if (recovered?.kind !== 'answer') return maintain(project, actor);
-    const work = workOf(recovered.ticket);
-    return pending.member === actor && !!work && work.project === project.id && executionDecider(project, work) === actor
-      && mayStart(project, actor);
+    return pending.request.sender.provider === 'github' && maintain(project, actor);
   }
 
-  function resolveChannel(actor: string, id: string, decision: IntakeDecision, verified?: ChannelRequest) {
+  function resolveChannel(actor: string, id: string, decision: IntakeDecision) {
     return store.atomic(() => {
       const pending = requireValue(links.getPending(id), '这条消息已处理，请刷新。', 409);
       const event = pending.request;
       const project = projectFor(event.project, actor);
       if (!mayReviewChannel(project, actor, pending)) throw new WorkbenchError('当前没有处理该命令的权限。', 403);
-      if (event.recovered && decision.action !== 'dismiss' && digest(event) !== digest(verified))
-        throw new WorkbenchError('请先重新核对飞书原消息。', 409);
       if (decision.action === 'dismiss') {
-        if (event.recovered) links.redactPending(id);
-        else links.settle(id);
+        links.settle(id);
         closeDecision('channel', id);
         audit(project.id, 'channel.dismissed', { actor, event: id });
         return {};
       }
       if (links.member(event.sender, event.trigger.at) !== pending.member || !mayStart(project, pending.member))
         throw new WorkbenchError('原发言人的账号绑定或项目权限已变化，请重新提交。', 409);
-      if (event.recovered?.kind === 'answer') {
-        const { ticket, card } = event.recovered;
-        if (decision.action !== 'link' || decision.ticket !== ticket)
-          throw new WorkbenchError('补读的答复只可用于原工单和原问题。', 409);
-        reply(actor, ticket, { card, nonce: id, ...(/^\d+$/.test(event.request)
-          ? { choice: Number(event.request) - 1 } : { text: event.request }) }, event.trigger);
-        links.redactPending(id, ticket);
-        closeDecision('channel', id);
-        audit(ticket, 'channel.recovered-answer', { actor, event: id, card });
-        return { ticket };
-      }
       if (decision.action === 'project' || decision.action === 'topic') {
         const topic = decision.action === 'topic' ? decision.topic : undefined;
         if (topic && !topicsFor(project).some(item => item.id === topic)) throw new WorkbenchError('请选择当前项目的主题。');
@@ -195,7 +156,7 @@ export function openChannelWorkflow(store: Pick<SuperAgentStore, 'atomic'>, link
       if (!relatedProjects(project, destination) || !mayStart(destination, pending.member) || !maintain(destination, actor))
         throw new WorkbenchError('双方须有目标项目的权限，且确认人须维护目标项目。', 403);
       const crossed = destination.id !== project.id;
-      if (crossed && (decision.action !== 'create' || !decision.brief || sensitiveFeishuText.test(decision.brief)))
+      if (crossed && (decision.action !== 'create' || !decision.brief || sensitiveText.test(decision.brief)))
         throw new WorkbenchError('请为目标项目填写可共享的任务说明。', 409);
       const chosen = decision.action === 'create' ? { ...event, project: destination.id, agent: decision.agent ?? (crossed ? 'auto' : event.agent),
         request: crossed ? decision.brief! : event.request,

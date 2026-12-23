@@ -2,7 +2,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import type { Trigger } from '../../upstream/superagent/src/core/index.ts';
 
-export type Provider = 'feishu' | 'github' | 'octop';
+export type Provider = 'github';
 export type PlatformActor = { provider: Provider; namespace: string; id: string; label: string };
 export type ChannelRef = { key: string; url?: string; label: string; project?: string };
 export type ChannelRequest = {
@@ -34,37 +34,7 @@ const digest = (value: string) => createHash('sha256').update(value).digest('hex
 export const messageRef = (id: string, url?: string): ChannelRef => ({ key: 'channel-message:' + id, label: '原消息', url });
 export const consultationReplyType = 'contractor.consultation-reply';
 
-export function feishuCommandText(content: string, mention?: { key?: string; name?: string }) {
-  const text = content.trim();
-  const prefix = [mention?.key, mention?.name ? '@' + mention.name : undefined]
-    .find(value => value && text.startsWith(value) && /^\s/.test(text.slice(value.length)));
-  return prefix ? text.slice(prefix.length).trimStart() : text;
-}
-
-export function yieldsToPeer(mentions: { id: string }[], bot: { botId: string; appId: string; peerBotIds?: string[] }) {
-  // When multiple bots are addressed the first explicitly addressed bot owns this turn.
-  const first = mentions.find(({ id }) => id === bot.botId || id === bot.appId || bot.peerBotIds?.includes(id));
-  return !!first && first.id !== bot.botId && first.id !== bot.appId;
-}
-
-export function answerHint(text: string, direct: boolean, root: unknown) {
-  if (!/^\/答(?:\s|$)/.test(text)) return;
-  const numbered = channelCommand(text)?.kind === 'answer';
-  if (direct && !numbered) return '单聊请发「/答 待办编号 序号或答复」，也可以回原群话题答复。';
-  if (!direct && (numbered || !root || !/^\/答\s+\S/.test(text) || /^\/答\s+[a-f0-9]{32}(?:\s|$)/.test(text)))
-    return '请在原群话题回复「/答 序号或答复」。带待办编号的答复请单聊发送。';
-}
-
-export function feishuConsultation(text: string) {
-  const match = /^\/咨询\s+(?:@([a-z][a-z0-9-]{0,47})\s+)?([^@\s][\s\S]*)$/.exec(text.trim());
-  if (match && match[2]!.length <= 3500) return { text: match[2]!, ...(match[1] && { agents: [match[1]] }) };
-}
-
 export function channelCommand(text: string) {
-  const activation = /^\/开通协作\s+([a-f0-9]{32})$/.exec(text.trim());
-  if (activation) return { kind: 'activation' as const, code: activation[1]! };
-  const recovery = /^\/找回口令\s+([a-f0-9]{32})$/.exec(text.trim());
-  if (recovery) return { kind: 'recovery' as const, code: recovery[1]! };
   const proof = /^\/绑定协作\s+([a-f0-9]{32})$/.exec(text.trim());
   if (proof) return { kind: 'proof' as const, code: proof[1]! };
   const answer = /^\/答\s+([a-f0-9]{32})\s+([\s\S]{1,3500})$/.exec(text.trim());
@@ -122,9 +92,9 @@ export class ChannelLinks {
   }
 
   status(member: string) {
-    const accounts = this.db.prepare('SELECT * FROM workbench_account_link WHERE member=? ORDER BY provider,label')
+    const accounts = this.db.prepare('SELECT * FROM workbench_account_link WHERE provider=\'github\' AND member=? ORDER BY provider,label')
       .all(member) as Binding[];
-    const proofs = this.db.prepare('SELECT * FROM workbench_account_proof WHERE member=? AND expires>? ORDER BY provider')
+    const proofs = this.db.prepare('SELECT * FROM workbench_account_proof WHERE provider=\'github\' AND member=? AND expires>? ORDER BY provider')
       .all(member, Date.now()) as Proof[];
     return { accounts, proofs: proofs.map(({ provider, expires, sender, url }) => ({
       provider, expires, url, sender: sender ? JSON.parse(sender) as PlatformActor : null,
@@ -186,7 +156,7 @@ export class ChannelLinks {
   }
 
   seen(id: string) {
-    return !!this.db.prepare('SELECT 1 FROM workbench_channel_event WHERE id=?').get(id);
+    return !!this.db.prepare('SELECT 1 FROM workbench_channel_event WHERE json_extract(request, \'$.sender.provider\')=\'github\' AND id=?').get(id);
   }
 
   record(event: ChannelRequest, member: string, outcome: { ticket: string } | { reason: string }) {
@@ -197,12 +167,6 @@ export class ChannelLinks {
     );
   }
 
-  addFeishuPermalink(id: string, project: string, url: string) {
-    this.db.prepare(`UPDATE workbench_channel_event SET request=json_set(request,'$.trigger.url',?)
-      WHERE id=? AND project=? AND ticket IS NOT NULL AND json_extract(request,'$.sender.provider')='feishu'
-        AND json_extract(request,'$.note')=1
-        AND json_extract(request,'$.trigger.url') IS NULL`).run(url, id, project);
-  }
 
   revise(id: string, at: string, body: string, shared: boolean) {
     const hash = digest(body.trim());
@@ -223,26 +187,18 @@ export class ChannelLinks {
   }
 
   event(id: string) {
-    const row = this.db.prepare('SELECT * FROM workbench_channel_event WHERE id=?').get(id);
+    const row = this.db.prepare('SELECT * FROM workbench_channel_event WHERE json_extract(request, \'$.sender.provider\')=\'github\' AND id=?').get(id);
     return row && this.read(row);
   }
 
-  recentFeishuTriggers(project: string, chat: string, since: string): Trigger[] {
-    return this.db.prepare(`SELECT json_extract(request,'$.trigger') AS trigger FROM workbench_channel_event
-      WHERE project=? AND json_extract(request,'$.trigger.source')='feishu'
-        AND json_extract(request,'$.trigger.meta.chatId')=?
-        AND json_extract(request,'$.trigger.at')>=?
-        AND json_extract(request,'$.trigger.meta.threadId') IS NOT NULL
-      ORDER BY rowid DESC LIMIT 100`).all(project, chat, since).map(row => JSON.parse(String(row.trigger)) as Trigger);
-  }
 
   pending(project: string) {
-    return this.db.prepare('SELECT * FROM workbench_channel_event WHERE project=? AND resolved=0 ORDER BY rowid')
+    return this.db.prepare('SELECT * FROM workbench_channel_event WHERE json_extract(request, \'$.sender.provider\')=\'github\' AND project=? AND resolved=0 ORDER BY rowid')
       .all(project).map(row => this.read(row));
   }
 
   getPending(id: string) {
-    const row = this.db.prepare('SELECT * FROM workbench_channel_event WHERE id=? AND resolved=0').get(id);
+    const row = this.db.prepare('SELECT * FROM workbench_channel_event WHERE json_extract(request, \'$.sender.provider\')=\'github\' AND id=? AND resolved=0').get(id);
     return row && this.read(row);
   }
 
@@ -259,11 +215,11 @@ export class ChannelLinks {
   }
 
   history(ticket: string) {
-    return this.db.prepare('SELECT * FROM workbench_channel_event WHERE ticket=? ORDER BY rowid').all(ticket).map(row => this.read(row));
+    return this.db.prepare('SELECT * FROM workbench_channel_event WHERE json_extract(request, \'$.sender.provider\')=\'github\' AND ticket=? ORDER BY rowid').all(ticket).map(row => this.read(row));
   }
 
   recent(ticket: string, project: string) {
-    return this.db.prepare('SELECT * FROM workbench_channel_event WHERE ticket=? AND project=? ORDER BY rowid DESC LIMIT 12')
+    return this.db.prepare('SELECT * FROM workbench_channel_event WHERE json_extract(request, \'$.sender.provider\')=\'github\' AND ticket=? AND project=? ORDER BY rowid DESC LIMIT 12')
       .all(ticket, project).reverse().map(row => this.read(row));
   }
 
@@ -274,7 +230,7 @@ export class ChannelLinks {
 
   archived(project: string) {
     return this.db.prepare(`SELECT event.*, archive.topic FROM workbench_channel_archive archive
-      JOIN workbench_channel_event event ON event.id=archive.event WHERE event.project=? ORDER BY archive.rowid DESC LIMIT 100`)
+      JOIN workbench_channel_event event ON event.id=archive.event WHERE json_extract(event.request, '$.sender.provider')='github' AND event.project=? ORDER BY archive.rowid DESC LIMIT 100`)
       .all(project).map(row => ({ ...this.read(row), topic: typeof row.topic === 'string' ? row.topic : undefined }));
   }
 

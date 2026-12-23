@@ -5,7 +5,6 @@ import os from 'node:os';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import test from 'node:test';
-import { FeishuSources } from '../src/feishu-sources.ts';
 import { knowledgeSource, readKnowledgeSource } from '../src/workbench/knowledge-sources.ts';
 import { projectResourceRef, resourceSchema, resourceView } from '../src/workbench/project-resources.ts';
 
@@ -38,8 +37,7 @@ test('GitHub Markdown follows the allowed branch tree and freezes the commit and
     if (route === 'git/blobs/' + blob) return { sha: blob, size: bytes.length, content: bytes.toString('base64'), encoding: 'base64' };
     assert.fail('Unexpected GitHub request ' + route);
   };
-  const feishu = new FeishuSources(async () => assert.fail('Wrong upstream source'));
-  const read = await readKnowledgeSource(connection, feishu, github);
+  const read = await readKnowledgeSource(connection, github);
   assert.equal(read.body, body);
   assert.equal(read.source.revision, commit);
   assert.equal(read.source.url, 'https://github.com/test/store/blob/' + commit + '/docs/store.md');
@@ -47,7 +45,7 @@ test('GitHub Markdown follows the allowed branch tree and freezes the commit and
   assert.deepEqual(calls, ['branches/pilot%2Fknowledge', 'git/trees/' + root, 'git/trees/' + directory, 'git/blobs/' + blob]);
   mode = '120000';
   calls.length = 0;
-  await assert.rejects(readKnowledgeSource(connection, feishu, github), /普通 Markdown/);
+  await assert.rejects(readKnowledgeSource(connection, github), /普通 Markdown/);
   assert.ok(!calls.some(route => route.startsWith('git/blobs/')));
 });
 

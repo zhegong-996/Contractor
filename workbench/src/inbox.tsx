@@ -10,7 +10,7 @@ import { Markdown } from './markdown.tsx';
 import { date, Empty, Ext, Field, Modal, Section, Segments, short, TicketStatus, TopicOptions, useActions, useSessionScroll, useStored, Version } from './ui.tsx';
 
 export const decisionVisual = {
-  channel: [Link2, '确认归属'], intake: [Workflow, '确认分工'], discussion: [MessageSquare, '群反馈'],
+  channel: [Link2, '确认归属'], intake: [Workflow, '确认分工'],
   answer: [Bot, 'Agent 提问'], access: [LockKeyhole, '资料授权'], acceptance: [ClipboardCheck, '交付验收'],
   development: [GitPullRequest, '研发委托'], 'development-returned': [GitPullRequest, '研发退回'],
   delivery: [GitPullRequest, '交付证据'], blocked: [Workflow, '执行阻塞'], budget: [Workflow, '费用核对'],
@@ -19,7 +19,7 @@ export const decisionVisual = {
   approval: [ShieldCheck, '项目审批'],
 } as const;
 export const decisionTone = {
-  channel: 'blue', intake: 'blue', discussion: 'blue', answer: 'blue', development: 'blue',
+  channel: 'blue', intake: 'blue', answer: 'blue', development: 'blue',
   acceptance: 'green', delivery: 'green', access: 'amber', approval: 'amber',
   'engineering-request': 'amber', 'engineering-return': 'blue', blocked: 'red', budget: 'red', feedback: 'red', 'development-returned': 'red',
 } as const;
@@ -63,7 +63,6 @@ export function InboxPage(props: PageProps) {
       const tab = d.kind === 'access' ? 'context' : d.kind === 'acceptance' ? 'verification' : d.kind === 'delivery' ? 'delivery' : 'activity';
       return workFromInbox(routeFor(d.project, 'work', d.ticket, tab), project.id, d.id, d.acceptanceRevision);
     }
-    if (d.kind === 'discussion') return routeFor(d.project, 'project', d.subject, 'discussion');
     if (d.kind === 'budget') return routeFor(d.project, 'project', undefined, 'usage');
   }
   return <div className="page-scroll" ref={scroll.ref} onScroll={event => {
@@ -116,8 +115,6 @@ export function InboxPage(props: PageProps) {
             <div><dt>已接入来源</dt><dd>{project.resources.filter(r => r.state === 'bound').length}</dd></div></dl>
           <a className="inspector-link" href={routeFor(project.id, 'knowledge')}><LockKeyhole size={16} /><span>项目知识</span><ChevronRight size={15} /></a>
           <a className="inspector-link" href={personalChatRoute(undefined, project.id)}><Bot size={16} /><span>与我的 Agent 对话</span><ChevronRight size={15} /></a>
-          {project.discussion && <a className="inspector-link" href={routeFor(project.id, 'project', undefined, 'discussion')}>
-            <MessageSquare size={16} /><span>群反馈整理</span><ChevronRight size={15} /></a>}
         </Section>
       </aside>
     </div>

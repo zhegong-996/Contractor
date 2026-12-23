@@ -26,9 +26,6 @@ test('备份拒绝活跃写入和未结算流程，恢复验证文件摘要与�
   const release = acquireStateLease(source, 'workbench');
   await assert.rejects(backupLedger(source, target), /正在写入/);
   release();
-  const stopIngress = acquireStateLease(source, 'feishu-ingress');
-  await assert.rejects(backupLedger(source, target), /feishu-ingress 正在写入/);
-  stopIngress();
   await assert.rejects(backupLedger(source, target), /未确认停止/);
   const execute = (file: string, sql: string) => {
     const db = new DatabaseSync(path.join(source, file));
@@ -50,14 +47,14 @@ test('备份拒绝活跃写入和未结算流程，恢复验证文件摘要与�
   await assert.rejects(readFile(path.join(lab, 'bad/workbench.json')), { code: 'ENOENT' });
 });
 
-test('Contractor 可恢复原执行、飞书收件箱和 AutoLoop 回滚账本', async t => {
+test('Contractor 可恢复原执行和 AutoLoop 回滚账本', async t => {
   const lab = await realpath(await mkdtemp(path.join(os.tmpdir(), 'contractor-native-ledger-')));
   t.after(() => rm(lab, { recursive: true, force: true }));
   const source = path.join(lab, 'state');
-  for (const folder of ['dispatch', 'console', 'feishu-ingress', 'runtime-archive/autoloop'])
+  for (const folder of ['dispatch', 'console', 'runtime-archive/autoloop'])
     await mkdir(path.join(source, folder), { recursive: true });
   for (const file of ['console/accounts.json', 'secrets.json']) await writeFile(path.join(source, file), '{}');
-  await writeFile(path.join(source, 'workbench.json'), JSON.stringify({ executionRuntime: 'contractor', feishu: { separateIngress: true } }));
+  await writeFile(path.join(source, 'workbench.json'), JSON.stringify({ executionRuntime: 'contractor' }));
   await writeFile(path.join(source, 'execution-driver'), 'contractor');
   const execute = (file: string, sql: string) => {
     const db = new DatabaseSync(path.join(source, file));
@@ -65,9 +62,7 @@ test('Contractor 可恢复原执行、飞书收件箱和 AutoLoop 回滚账本',
   };
   execute('orchestrator.sqlite', 'CREATE TABLE workbench_receipt_journal(draft TEXT);');
   execute('dispatch/hub.sqlite', "CREATE TABLE runs(id INTEGER, state TEXT); INSERT INTO runs VALUES (21,'unknown');");
-  execute('feishu-ingress/inbox.sqlite', "CREATE TABLE inbox(id TEXT); INSERT INTO inbox VALUES ('thread-1');");
   acquireStateLease(source, 'workbench')();
-  acquireStateLease(source, 'feishu-ingress')();
   await assert.rejects(backupLedger(source, path.join(lab, 'native')), /未确认停止/);
   execute('dispatch/hub.sqlite', "UPDATE runs SET state='done'");
   await backupLedger(source, path.join(lab, 'native'));
@@ -86,7 +81,6 @@ test('Contractor 可恢复原执行、飞书收件箱和 AutoLoop 回滚账本',
   for (const [file, table, expected] of [
     ['dispatch/hub.sqlite', 'runs', { id: 21, state: 'done' }],
     ['runtime-archive/autoloop/hub.db', 'runs', { id: 20 }],
-    ['feishu-ingress/inbox.sqlite', 'inbox', { id: 'thread-1' }],
   ] as const) {
     const db = new DatabaseSync(path.join(restored, file), { readOnly: true });
     try { assert.deepEqual({ ...db.prepare('SELECT * FROM ' + table).get() }, expected); }

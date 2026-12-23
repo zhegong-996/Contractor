@@ -2,7 +2,7 @@ import { closeSync, openSync } from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 
-export type StateWriter = 'workbench' | 'feishu-ingress';
+export type StateWriter = 'workbench';
 export const stateLeasePath = (directory: string, writer: StateWriter) => path.join(directory, '.' + writer + '-writer.sqlite');
 
 export function acquireStateLease(directory: string, writer: StateWriter) {

@@ -1,5 +1,4 @@
 import type { Trigger } from '../../upstream/superagent/src/core/index.ts';
-import type { OctopIMAddress } from './octop-im-contract.ts';
 import type { Provider, PlatformActor } from './channel-links.ts';
 import type { ResourceView } from './project-resources.ts';
 import type { ExpertAuthority } from './octop-resources.ts';
@@ -45,7 +44,7 @@ export type Work = {
   delegationRecovery?: { request: string; from: number };
   topic?: string;
   goal?: string;
-  consultation?: { message: string; name: string; feishu?: NonNullable<Trigger['channel']>; octopIM?: OctopIMAddress; account?: PlatformActor;
+  consultation?: { message: string; name: string;
     requiredKnowledge?: KnowledgeRef; private?: true };
   related?: string[];
   branches?: Awaited<ReturnType<typeof inspectBranch>>[];

@@ -41,7 +41,6 @@ export function executionReceipts(journal: ReceiptJournal, runtime: Pick<Executi
       if (draft.outcome.outcome !== 'cancelled' && !stillAuthorized(draft)) {
         const reason = '回执重试时授权已变化';
         draft.outcome = { outcome: 'cancelled', summary: reason, usage: draft.usage };
-        if (draft.discussion) draft.discussion = { ...draft.discussion, state: 'cancelled', detail: reason, proposals: undefined };
         journal.change(draft);
       }
       return complete(draft, runtime.finish(run, token, draft.outcome));

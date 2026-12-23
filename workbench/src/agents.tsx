@@ -3,7 +3,7 @@ import { api, useData, useTickets, type Agent, type Usage } from './api.ts';
 import { agentSettingsRoute, go, routeFor, type PageProps } from './navigation.ts';
 import { TabsContent } from './components/page-tabs.tsx';
 import { Button } from './components/button.tsx';
-import { Avatar, date, Empty, Failure, Loading, PageTabs, Pill, SearchBox, Section, Segments, TicketStatus, useActions, useMediaQuery, useStored } from './ui.tsx';
+import { Avatar, date, Empty, Failure, Loading, PageTabs, Pill, SearchBox, Section, Segments, TicketStatus, useActions, useMobileLayout, useStored } from './ui.tsx';
 import { AgentMemory, AgentOperations } from './agent-operations.tsx';
 import { AgentLibrary } from './agent-library.tsx';
 import { WorkerHarness } from './worker-harness.tsx';
@@ -13,7 +13,7 @@ export function AgentsPage(props: PageProps) {
   const { workspace, project, route } = props;
   const tab = route.item ? undefined : route.tab;
   const library = tab === 'library' && workspace.octopEnabled;
-  const narrow = useMediaQuery('(max-width: 760px)');
+  const narrow = useMobileLayout();
   const catalogue = tab !== 'devices' && tab !== 'budgets' && !library;
   return <div className="agent-workspace">
     <nav className="agent-navigation" aria-label="Agent 配置入口">

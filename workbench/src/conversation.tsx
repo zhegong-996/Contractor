@@ -2,7 +2,7 @@ import { TextArea } from './components/input.tsx';
 import { ticketMilestones } from './ticket-timeline.ts';
 import { Fragment, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Bot, Send } from 'lucide-react';
-import { api, uid, useData, useMessages, type Agent, type ConversationMessage, type ProjectChannels, type Ticket } from './api.ts';
+import { api, uid, useData, useMessages, type Agent, type ConversationMessage, type Ticket } from './api.ts';
 import { Markdown } from './markdown.tsx';
 import { Avatar, date, Ext, Failure, Field, Loading, short, Source, sourceName, useActions, useSessionScroll, useStored } from './ui.tsx';
 import { Button } from './components/button.tsx';
@@ -42,8 +42,6 @@ export function Conversation({ project, workspace, openTask, ticket, topic, rout
   const reply = !ticket && route.reply;
   const data = useMessages(base + filter + (reply ? (filter ? '&' : '?') + 'reply=' + encodeURIComponent(reply) : ''));
   const activeTopic = ticket?.work.topic ?? topic;
-  const connection = useData<ProjectChannels>(activeTopic ? 'project/' + project.id + '/channels?topic=' + encodeURIComponent(activeTopic) : '');
-  const [publication, choosePublication] = useState('');
   const [draft, saveDraft, finishDraft] = useStored<ConversationDraft>('conversation:' + base + filter, { text: '', nonce: uid(), consultants: [] });
   const setDraft = (next: ConversationDraft) => saveDraft({ ...next, nonce: uid() });
   const [sending, setSending] = useState<string>();
@@ -72,7 +70,7 @@ export function Conversation({ project, workspace, openTask, ticket, topic, rout
     if (preferred && !draft.consultants?.includes(preferred)) setDraft({ ...draft, consultants: [preferred] });
   }, [preferred]);
   const messages: DiscussionMessage[] | undefined = ticket ? ticketDiscussion(ticket, data.error ? [] : data.rows ?? [])
-    : data.rows?.map(row => ({ ...row, revisions: 'sourceRevisions' in row ? row.sourceRevisions : undefined }));
+    : data.rows;
   const channels = [...new Set(messages?.map(item => item.channel) ?? [])];
   const filterable = desk || !!ticket;
   const channel = channels.includes(source) ? source : '';
@@ -109,9 +107,6 @@ export function Conversation({ project, workspace, openTask, ticket, topic, rout
   const sourceFilter = filterable && channels.length > 1 && <select aria-label="筛选消息来源" value={channel}
     onChange={event => setChannel(event.target.value)}><option value="">全部来源</option>{channels.map(item =>
       <option value={item} key={item}>{sourceName(item)}</option>)}</select>;
-  const publishable = !!(ticket ? ticket.canReplyInFeishu : connection.data?.feishuReply) && !agent && !selected.length;
-  const destinations = !agent && !selected.length && (!ticket || ticket.imPublications.length)
-    ? connection.data?.imTopics.filter(row => !row.available && row.topic === activeTopic && row.canPublish) ?? [] : [];
   const pickMention = (picked: Agent) => {
     const next = selected.length < 4 && !selected.includes(picked.id) ? [...selected, picked.id] : selected;
     const at = draft.text.lastIndexOf('@');
@@ -134,19 +129,18 @@ export function Conversation({ project, workspace, openTask, ticket, topic, rout
     if (!text || busy || needsDevice) return;
     openTask({ topic, parent: ticket?.id, agent: placements[0].participant.id, device: placements[0].device || undefined, request: text });
   }) : undefined;
-  const submit = async (publish?: string) => {
+  const submit = async () => {
     const text = draft.text.trim();
-    const feishu = publish === 'feishu';
-    if (!text || busy || needsDevice || (feishu && !publishable) || (publish && !feishu && !destinations.some(row => row.id === publish))) return;
+    if (!text || busy || needsDevice) return;
     if (project.mayDispatch && !consultants.length && agent) { openTask({ topic, parent: ticket?.id, agent, device: placements[0]?.device || undefined, request: text }); return; }
     const devices = placements.flatMap(({ participant, device }) => device ? [{ agent: participant.id, device }] : []);
     tail.current = { key: scrollKey, follow: true };
     setMention({ open: false, query: '', index: 0 });
-    setSending(publish ?? 'internal');
+    setSending('internal');
     const delivered = await run(() => selected.length
       ? api('project/' + project.id + '/consult', { text, nonce: draft.nonce, topic, agents: selected, ...(devices.length && { devices }) })
-      : api(base, { text, nonce: draft.nonce, ticket: ticket?.id, topic, ...(feishu ? { feishu: true } : publish ? { im: publish } : {}) }),
-    selected.length ? '已发送，Agent 回复会出现在这里' : publish ? '已记录，等待渠道送达' : ticket ? '已在工单内留言' : '消息已发送');
+      : api(base, { text, nonce: draft.nonce, ticket: ticket?.id, topic }),
+    selected.length ? '已发送，Agent 回复会出现在这里' : ticket ? '已在工单内留言' : '消息已发送');
     setSending(undefined);
     if (delivered) {
       finishDraft({ text: '', nonce: uid(), consultants: [] });
@@ -173,7 +167,7 @@ export function Conversation({ project, workspace, openTask, ticket, topic, rout
       if (pane) requestAnimationFrame(() => { pane.scrollTop = top + pane.scrollHeight - height; });
     }}>加载更早消息</Button>}
     {desk && visible?.length === 0 && <p className="conversation-empty">{channel ? '此来源暂无消息'
-      : '还没有消息。输入 @ 提及一位 Agent，直接在这里布置任务，回复会出现在这个群里。'}</p>}
+      : consultants.length ? '输入 @ 邀请 Agent 参与，回复会显示在这里。' : '还没有消息。在这里和项目成员讨论。'}</p>}
     {(!data.error || ticket) && entries.length > 0 && <div className="timeline" aria-label={ticket ? "工单时间线" : "成员讨论"}>
       {hidden > 0 && <Button size="sm" variant="ghost" onClick={() => setEventLimit(eventLimit + 30)}>显示较早动态（{hidden}）</Button>}
       {entries.slice(hidden).map(entry => {
@@ -189,12 +183,6 @@ export function Conversation({ project, workspace, openTask, ticket, topic, rout
           <div className="message-meta"><strong title={item.actor}>{members.get(item.actor)?.displayName ?? item.actor}</strong><Source channel={item.channel} /><time>{date(item.at)}</time>
             {item.inline && <span>行内评论 {short(item.commit)}</span>}
             {(item.url || item.sourceUrl) && <Ext href={item.url ?? item.sourceUrl}>{item.linkLabel ?? '原消息'}</Ext>}
-            {item.feishuDelivery && <span className="discussion-receipt" data-state={item.feishuDelivery}>
-              {({ sent: '已公开到飞书', pending: '待送达飞书', dropped: '飞书未送达' })[item.feishuDelivery]}
-            </span>}
-            {item.mirrorDelivery && <span className="discussion-receipt" data-state={item.mirrorDelivery.state}>
-              {sourceName(item.mirrorDelivery.channel)} · {({ sent: '已送达', pending: '待送达', dropped: '待核对回执' })[item.mirrorDelivery.state]}
-            </span>}
           </div>
           {item.questionTitle ? <details className="minor-disclosure" ref={item === originalReply ? answerRef : undefined}>
             <summary>{item.questionTitle} · 已处理 · 查看原答复</summary>
@@ -214,7 +202,7 @@ export function Conversation({ project, workspace, openTask, ticket, topic, rout
     }}>
       {desk ? <><div className="mention-anchor">
         <TextArea rows={2} maxLength={3500} value={draft.text} required
-          aria-label="群聊输入" placeholder={selected.length ? '补充要求，或直接发送…' : '输入消息，@ 可以提及 Agent…'}
+          aria-label="项目会话输入" placeholder={selected.length ? '补充要求，或直接发送…' : consultants.length ? '输入消息，@ 可以提及 Agent…' : '输入消息…'}
           onChange={event => changeText(event.target.value)}
           onKeyDown={event => {
             if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229 || !mention.open || !consultants.length) return;
@@ -238,7 +226,7 @@ export function Conversation({ project, workspace, openTask, ticket, topic, rout
         ] })} />}
       </> : <Field label={ticket ? '留言' : messageLabel}>{messageInput}</Field>}
       <div className="form-actions">
-        {desk && !!consultants.length && !selected.length && <span className="mention-hint">@ 提及一位或多位 Agent，发送后他们会在群里回复</span>}
+        {desk && !!consultants.length && !selected.length && <span className="mention-hint">@ 提及一位或多位 Agent，回复会显示在当前会话</span>}
         {delegate && <Button size="sm" variant="outline" type="button" disabled={busy || needsDevice || !draft.text.trim()}
           onClick={delegate}><Bot />委托 {placements[0].participant.title} 执行</Button>}
         {!desk && !consultants.length && !!agents.length && <select aria-label="委托 Agent" value={agent} onChange={event => {
@@ -248,13 +236,6 @@ export function Conversation({ project, workspace, openTask, ticket, topic, rout
           {agents.map(item => <option key={item.id} value={item.id}>交给 {item.title}</option>)}
         </select>}
         {desk && selected.length > 0 && needsDevice && <span className="mention-hint" role="status">请先为未定设备的 Agent 选择执行设备</span>}
-        {publishable && <Button size="sm" type="button" variant="outline" loading={sending === 'feishu'} disabled={busy || !draft.text.trim()}
-          onClick={() => void submit('feishu')}>公开回复到飞书</Button>}
-        {!!destinations.length && <><select aria-label="选择公开回复的会话" value={publication} onChange={event => choosePublication(event.target.value)}>
-          <option value="">选择其他 IM 会话</option>{destinations.map(row => <option value={row.id} key={row.id}>
-            {sourceName(row.kind)} · {row.label}{row.tag ? ' / ' + row.tag : ''}</option>)}
-        </select><Button size="sm" type="button" variant="outline" loading={!!publication && sending === publication} disabled={busy || !draft.text.trim() || !destinations.some(row => row.id === publication)}
-          onClick={() => void submit(publication)}>公开到选定会话</Button></>}
         <Button size="sm" type="submit" loading={sending === 'internal'} disabled={busy || needsDevice || !draft.text.trim()}>{desk && <Send />}
           {desk ? '发送' : agent ? '确认委托' : ticket ? '仅在工单内留言' : '发送'}</Button>
       </div>

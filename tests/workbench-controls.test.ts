@@ -1,24 +1,12 @@
 import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
-import { answerHint, yieldsToPeer } from '../src/workbench/channel-links.ts';
 import { SourceEvents } from '../src/workbench/source-events.ts';
 import { mergeRecall } from '../src/workbench/semantic-recall.ts';
 import { selectProjectAgent } from '../src/workbench/router.ts';
 import type { KnowledgeEntry } from '../src/workbench/knowledge.ts';
 import type { Agent } from '../src/workbench/config.ts';
 
-test('飞书答复区分群聊和单聊，按点名顺序让出多机器人对话', () => {
-  const command = '/答 ' + 'a'.repeat(32) + ' 2';
-  assert.match(answerHint(command, false, 'thread')!, /单聊/);
-  assert.match(answerHint('/答 2', true, undefined)!, /待办编号/);
-  assert.equal(answerHint('/答 2', false, 'thread'), undefined);
-  assert.equal(answerHint(command, true, undefined), undefined);
-  assert.ok(answerHint('/答 2', false, undefined));
-  const bot = { appId: 'our-app', botId: 'our-bot', peerBotIds: ['other'] };
-  assert.ok(yieldsToPeer([{ id: 'person' }, { id: 'other' }, { id: 'our-bot' }], bot));
-  assert.ok(!yieldsToPeer([{ id: 'our-app' }, { id: 'other' }], bot));
-});
 
 test('入站提交和后查分支头分别留证，重放不改写，查不到不猜', async () => {
   const db = new DatabaseSync(':memory:');

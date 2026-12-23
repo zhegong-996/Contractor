@@ -6,7 +6,7 @@ import { WorkbenchError } from './errors.ts';
 import type { Project } from './config.ts';
 import { githubApi } from '../github.ts';
 
-export const observedSource = z.enum(['feishu', 'github', 'octop', 'figma', 'feishu-doc']);
+export const observedSource = z.enum(['github', 'figma']);
 export const sourceModeEdit = z.object({ source: observedSource, observe: z.boolean(), revision: z.number().int().nonnegative() }).strict();
 export type Origin = z.infer<typeof observedSource> | 'web';
 export const figmaChange = z.object({
@@ -43,7 +43,8 @@ export class SourceEvents {
   mode(project: Project) {
     const row = this.db.prepare('SELECT revision,sources FROM workbench_source_mode WHERE project=?').get(project.id);
     const managed = project.observeSources ?? [];
-    const extra = row ? z.array(observedSource).parse(JSON.parse(String(row.sources))) : [];
+    const extra = row ? z.array(z.string()).parse(JSON.parse(String(row.sources)))
+      .filter((source): source is z.infer<typeof observedSource> => observedSource.safeParse(source).success) : [];
     return { managed, observe: [...new Set([...managed, ...extra])], revision: Number(row?.revision ?? 0) };
   }
   setMode(project: Project, input: z.infer<typeof sourceModeEdit>) {
@@ -96,7 +97,7 @@ export class SourceEvents {
   observing(project: Project, source: Origin, event: string, at: string, topic?: string, revision?: string, conflict = false) {
     if (source === 'web') return false;
     if (!this.mode(project).observe.includes(source))
-      return ['github', 'feishu', 'octop'].includes(source) && !!this.observed(project.id, source, event, revision);
+      return source === 'github' && !!this.observed(project.id, source, event, revision);
     this.record(project.id, { event, source, topic, at, revision, decision: conflict ? 'would_review' : 'would_attach' });
     return true;
   }
