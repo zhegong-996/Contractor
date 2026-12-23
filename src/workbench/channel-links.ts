@@ -41,6 +41,20 @@ export function feishuCommandText(content: string, mention?: { key?: string; nam
   return prefix ? text.slice(prefix.length).trimStart() : text;
 }
 
+export function yieldsToPeer(mentions: { id: string }[], bot: { botId: string; appId: string; peerBotIds?: string[] }) {
+  // When multiple bots are addressed the first explicitly addressed bot owns this turn.
+  const first = mentions.find(({ id }) => id === bot.botId || id === bot.appId || bot.peerBotIds?.includes(id));
+  return !!first && first.id !== bot.botId && first.id !== bot.appId;
+}
+
+export function answerHint(text: string, direct: boolean, root: unknown) {
+  if (!/^\/答(?:\s|$)/.test(text)) return;
+  const numbered = channelCommand(text)?.kind === 'answer';
+  if (direct && !numbered) return '单聊请发「/答 待办编号 序号或答复」，也可以回原群话题答复。';
+  if (!direct && (numbered || !root || !/^\/答\s+\S/.test(text) || /^\/答\s+[a-f0-9]{32}(?:\s|$)/.test(text)))
+    return '请在原群话题回复「/答 序号或答复」。带待办编号的答复请单聊发送。';
+}
+
 export function feishuConsultation(text: string) {
   const match = /^\/咨询\s+(?:@([a-z][a-z0-9-]{0,47})\s+)?([^@\s][\s\S]*)$/.exec(text.trim());
   if (match && match[2]!.length <= 3500) return { text: match[2]!, ...(match[1] && { agents: [match[1]] }) };

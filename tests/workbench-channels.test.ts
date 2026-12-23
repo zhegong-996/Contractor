@@ -76,6 +76,29 @@ test('渠道身份绑定、同一引用去重和负责人确认共用原版工�
       human: true, addressed: 'direct', at: new Date().toISOString(), threads: [{ source: sender.provider, id: origin.key }],
       text: '修改门店推荐理由', meta: {} },
   });
+  config.projects[0]!.observeSources = ['feishu', 'github'];
+  const observed = input(feishu, topic, 'observe');
+  assert.equal(work.receiveChannel(observed, shared).status, 'would_attach');
+  assert.equal(work.receiveChannel(observed, shared).status, 'would_attach');
+  assert.equal(work.receiveChannel(input(github, shared, 'conflict'), null).status, 'would_review');
+  assert.equal(work.channelEventSeen(observed.trigger.id), false);
+  const log = work.sourceLog('maintainer', 'example');
+  assert.deepEqual(log.entries.map(row => row.decision), ['would_review', 'would_attach']);
+  assert.doesNotMatch(JSON.stringify(log), /修改门店推荐理由/);
+  assert.throws(() => work.sourceLog('maker', 'example'), { status: 403 });
+  assert.throws(() => work.setSourceMode('maintainer', 'example', { revision: 0, source: 'feishu', observe: false }), { status: 403 });
+  config.projects[0]!.observeSources = [];
+  assert.equal(work.receiveChannel(observed, shared).status, 'would_attach');
+  assert.equal(work.channelEventSeen(observed.trigger.id), false);
+  const mode = { revision: 0, source: 'feishu', observe: true } as const;
+  assert.throws(() => work.setSourceMode('maker', 'example', mode), { status: 403 });
+  work.setSourceMode('maintainer', 'example', mode);
+  assert.throws(() => work.setSourceMode('maintainer', 'example', mode), { status: 409 });
+  const trial = input(feishu, topic, 'trial');
+  assert.equal(work.receiveChannel(trial).status, 'would_review');
+  work.setSourceMode('maintainer', 'example', { ...mode, revision: 1, observe: false });
+  assert.equal(work.receiveChannel(trial).status, 'would_review');
+  assert.equal(work.channelEventSeen(trial.trigger.id), false);
   const a = input(feishu, topic, 'feishu-first');
   const b = input(github, shared, 'github-concurrent');
   const results = await Promise.all([a, b].map(event => Promise.resolve().then(() => work.receiveChannel(event, shared))));

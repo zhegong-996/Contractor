@@ -55,7 +55,8 @@ async function serve(release: () => void) {
       const command = settings.crossChannel && channelCommand(feishuCommandText(data.content, mention));
       if (command && (command.kind === 'recovery' || command.kind === 'activation') && data.chat_type !== 'p2p') return;
       if (data.chat_type === 'p2p') {
-        if (!command || !['proof', 'answer', 'recovery', 'activation'].includes(command.kind)) return;
+        if (!/^\/答(?:\s|$)/.test(data.content.trim()) &&
+          (!command || !['proof', 'answer', 'recovery', 'activation'].includes(command.kind))) return;
       }
       inbox.put(owner, 'message', incoming.lane, line, Date.now(), incoming.id);
     } catch (error) { if (!(error instanceof SyntaxError)) console.error('飞书消息暂未落盘，将由授权历史补读核对。'); }

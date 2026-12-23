@@ -1,3 +1,4 @@
+import { mergeRecall } from './semantic-recall.ts';
 import { createHash, randomUUID } from 'node:crypto';
 import { recallMemory, replayMemory } from '../memory-projections.ts';
 import type { MemoryEvent } from '../architecture-contracts.ts';
@@ -251,7 +252,7 @@ export class ProjectKnowledge {
       || !!this.granted(ticket, entry, reader, review) && (!request || this.granted(ticket, entry, reader, review)?.id === request));
   }
 
-  search(entries: Entry[], query: string, principal: string): Entry[] {
+  search(entries: Entry[], query: string, principal: string, mode: 'literal' | 'hybrid' | 'browse' = 'hybrid'): Entry[] {
     if (!query) return entries;
     const events: MemoryEvent[] = entries.map(entry => ({
       id: entry.id, kind: 'memory-indexed', actor: entry.owner, at: '2000-01-01T00:00:00.000Z',
@@ -261,7 +262,8 @@ export class ProjectKnowledge {
     }));
     const hits = recallMemory(replayMemory(events), query, { principal, visibility: 'space', limit: 30 }).hits;
     const byId = new Map(entries.map(entry => [entry.id, entry]));
-    return hits.flatMap(hit => byId.get(hit.sourceId) ?? []);
+    const lexical = hits.flatMap(hit => byId.get(hit.sourceId) ?? []);
+    return mode === 'literal' ? lexical : mergeRecall(entries, query, lexical, 30, mode === 'browse');
   }
 }
 

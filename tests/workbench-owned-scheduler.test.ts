@@ -127,3 +127,17 @@ test('不可重试的失败保留原运行和单次尝试，不自动改排下�
   assert.match(hub.run(run.run)?.summary ?? '', /额度已用尽/);
   assert.equal(hub.claimNext('worker', 'claim-next'), null);
 });
+
+test('同一执行规则按紧急度选择就绪工单，租约重试和资格优先', t => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'contractor-priority-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const hub = openScheduler(path.join(dir, 'dispatch.sqlite'), [assignment], Date.now).hub;
+  t.after(() => hub.close());
+  for (const subject of ['normal', 'urgent', 'blocked']) hub.ingest(assignment.source, { ...task(subject), subject });
+  const first = hub.claimNext('node', 'one', row => row.lane !== 'blocked', lane => lane === 'normal' ? 0 : 1)!;
+  assert.equal(first.run, hub.runs('urgent')[0]?.id);
+  assert.deepEqual(hub.claimNext('node', 'one', () => true, () => 0), first);
+  assert.equal(hub.claimNext('other', 'new'), null);
+  hub.finish(first.run, first.token, { outcome: 'done', summary: '已核对' });
+  assert.equal(hub.claimNext('node', 'two')?.run, hub.runs('normal')[0]?.id);
+});

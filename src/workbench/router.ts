@@ -30,7 +30,7 @@ function topicScopes(topic?: string, parent?: string) {
 }
 
 export function selectProjectAgent(dispatch: Dispatch, request: { topic?: string; parent?: string; explicit?: string; function?: string; legacyLead?: string },
-  activeAgent: (id: string) => Agent | undefined): Agent | undefined {
+  activeAgent: (id: string) => Agent | undefined, cost?: (agent: Agent) => number): Agent | undefined {
   if (request.explicit && request.explicit !== 'auto') {
     const agent = activeAgent(request.explicit);
     return agent && (!request.function || request.function === agent.function) ? agent : undefined;
@@ -40,7 +40,16 @@ export function selectProjectAgent(dispatch: Dispatch, request: { topic?: string
     const rules = candidates.filter(rule => rule.topic === scope);
     if (!rules.length) continue;
     // More than one configured lead needs a human decision, even if only one is currently on duty.
-    return rules.length === 1 ? activeAgent(rules[0]!.agent) : undefined;
+    if (rules.length !== 1) return;
+    const rule = rules[0]!;
+    if (!rule.alternates?.length || !cost) return activeAgent(rule.agent);
+    // Stable ties preserve the configured lead. Never broaden the pool to unrelated agents.
+    return [rule.agent, ...rule.alternates].flatMap(id => {
+      const agent = activeAgent(id);
+      if (!agent || agent.function !== rule.function) return [];
+      const rank = cost(agent);
+      return Number.isFinite(rank) ? [{ agent, rank }] : [];
+    }).sort((a, b) => a.rank - b.rank)[0]?.agent;
   }
   if (!dispatch.length && request.legacyLead) return activeAgent(request.legacyLead);
 }

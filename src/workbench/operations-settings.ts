@@ -133,6 +133,7 @@ export function operationsSettings(store: Pick<SuperAgentStore, 'db' | 'atomic'>
     if (added(routing.responsibilities, previous.responsibilities).some(row => !view.members.includes(row.member)
       || !view.duties.some(duty => duty.id === row.function))) throw new WorkbenchError('职责须分配给当前项目的协作成员。', 409);
     if (added(routing.dispatch, previous.dispatch).some(row => row.topic && !view.topics.some(topic => topic.id === row.topic)
+      || row.alternates?.some(id => id === row.agent || !view.agents.some(agent => agent.id === id && agent.function === row.function))
       || row.decider && !view.members.includes(row.decider)
       || !view.agents.some(agent => agent.id === row.agent && agent.function === row.function)))
       throw new WorkbenchError('派工须使用本项目主题、对应职责的 Agent 和有协作权限的决定人。', 409);

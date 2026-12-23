@@ -11,7 +11,7 @@ test('受限子单单独授权，旧执行退出后接续，两项齐备才出�
   process.env.COLLAB_STATE_DIR = state;
   await mkdir(path.join(state, 'console'));
   const script = path.join(state, 'worker.mjs');
-  const events = ['rules', 'delivery'].map(fn => ({ id: fn, type: 'contractor.delegate', summary: '项目核对',
+  const events = ['delivery'].map(fn => ({ id: fn, type: 'contractor.delegate', summary: '项目核对',
     detail: JSON.stringify({ function: fn, title: fn, request: '只读核对' }) }));
   const proposal = ['等待两项结果', '```agent-autoloop', JSON.stringify({ events }), '```'].join('\n');
   await writeFile(script, [
@@ -61,9 +61,12 @@ test('受限子单单独授权，旧执行退出后接续，两项齐备才出�
   const privateDelivery = material('仅授权的交付证据', 'restricted');
   cfg.projects[0]!.delegations = [
     { from: 'summary', to: 'rules', maxChildren: 2, maxDepth: 1, scope: { title: '核对规则', request: '只看规则', material: [publicRules] } },
-    { from: 'summary', to: 'delivery', maxChildren: 2, maxDepth: 1,
+    { from: 'summary', to: 'delivery', after: ['rules'], maxChildren: 2, maxDepth: 1,
       scope: { title: '核对交付', request: '只看交付', allowRestricted: true, material: [privateDelivery] } },
   ];
+  const cyclic = structuredClone(cfg);
+  cyclic.projects[0]!.delegations[0]!.after = ['delivery'];
+  assert.throws(() => settingsSchema.parse(cyclic), /成环/);
   async function until<T>(fn: () => T | undefined | false) {
     for (let i = 0; i < 140; i++) { const result = fn(); if (result) return result; await delay(50); }
     assert.fail('等待工单状态超时');
@@ -81,7 +84,14 @@ test('受限子单单独授权，旧执行退出后接续，两项齐备才出�
   });
   const open = (agent: string) => work.resolveIntake('product',
     intakes.find(row => row.request?.function === agent)!.subject, { action: 'create', agent }).ticket!;
-  const rules = open('rules'), delivery = open('delivery');
+  assert.deepEqual(intakes.find(row => row.request?.function === 'delivery')?.waiting, ['rules']);
+  assert.throws(() => open('delivery'), /前置/);
+  const rules = open('rules');
+  const rulesResult = await until(() => get(rules).result);
+  assert.throws(() => open('delivery'), /前置/);
+  await accept(rules, rulesResult.revision);
+  await until(() => get(parent).requiredChildren.find(row => row.child === rules)?.ready);
+  const delivery = open('delivery');
   assert.equal(open('delivery'), delivery);
   const grant = await until(() => get(delivery).requests[0]);
   assert.notEqual(grant.id, parentGrant.id);
@@ -104,7 +114,6 @@ test('受限子单单独授权，旧执行退出后接续，两项齐备才出�
   work.changeAccess('product', delivery, grant.id, 'revoked');
   assert.equal(work.executionSnapshot('engineering', delivery, running.id).readable, false);
   await until(() => get(delivery).runs[0]?.state === 'cancelled');
-  await accept(rules, (await until(() => get(rules).result)).revision);
   assert.equal(get(parent).result, undefined);
   assert.equal(get(parent).recovery?.kind, 'child-results-pending');
   await until(() => get(parent).requiredChildren.find(row => row.child === rules)?.ready);
@@ -192,8 +201,10 @@ test('受限子单单独授权，旧执行退出后接续，两项齐备才出�
   });
   const child = (agent: string) => work.resolveIntake('product', proposals.find(row => row.request?.function === agent)!.subject,
     { action: 'create', agent }).ticket!;
-  const sibling = child('rules'), changed = child('delivery');
+  const sibling = child('rules');
   await accept(sibling, (await until(() => get(sibling).result)).revision);
+  await until(() => get(second).requiredChildren.find(row => row.child === sibling)?.ready);
+  const changed = child('delivery');
   const acceptedSibling = get(sibling).work.accepted;
   await allow(changed);
   const old = await until(() => {

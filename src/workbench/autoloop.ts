@@ -79,7 +79,7 @@ export async function openExecution(agents: Agent[], projects: Project[]) {
       const replay = source === executionSource && native.one('SELECT id FROM events WHERE source=? AND key=?', [previous, event.id]);
       return native.ingest(replay ? previous : source, event);
     },
-    claimNext: (worker, claim, eligible) => claimWhenAnswered(native, worker, claim, eligible),
+    claimNext: (worker, claim, eligible, priority) => claimWhenAnswered(native, worker, claim, eligible, priority),
     runLease: id => native.getView().get('runs', id) as ReturnType<ExecutionHub['runLease']> };
   const { createWorker } = await import(at('worker/worker.ts')) as typeof import('../../upstream/autoloop/worker/worker.ts');
   const registerAgent = (a: Agent) => {

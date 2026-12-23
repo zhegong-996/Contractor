@@ -104,9 +104,12 @@ if (argv[0] === 'pair' || argv[0] === 'pair-remote') {
     const hub: WorkerHub = {
       async work(data) {
         const auth = codex ? await readPrivateRunnerFile(codex).catch(() => undefined) : undefined;
-        let sandboxReady = true;
+        let sandboxReady = true, sandboxIssue = '';
         if (codex) {
-          try { sandboxProvider(); } catch { sandboxReady = false; }
+          try { sandboxProvider(); } catch (error) {
+            sandboxReady = false;
+            sandboxIssue = error instanceof Error ? error.message : 'Codex 隔离工具未就绪。';
+          }
         }
         const validCodex = sandboxReady && !!auth && !expiredCodexLogin(auth);
         const engines = independent?.engines.filter(engine => engine !== 'codex' || validCodex);
@@ -127,7 +130,7 @@ if (argv[0] === 'pair' || argv[0] === 'pair-remote') {
         const status = String(process.pid) + (answer.deviceActive === false || unavailable ? ':paused' : '');
         if (status !== announced) {
           await writeFile(ready, status, { mode: 0o600 });
-          if (!sandboxReady) console.log('Codex 隔离工具未就绪。按执行端手册安装锁定版本并核对 CONTRACTOR_SANDBOX_ROOT。');
+          if (!sandboxReady) console.log(sandboxIssue);
           else if (unavailable && profile?.engine === 'acp') console.log('ACP 暂停接单。请核对隔离工具、只读协议版本和成员模型授权。');
           else if (unavailable) console.log('Codex 登录不可用，暂停接单。运行同一条连接命令更新登录。');
           announced = status;

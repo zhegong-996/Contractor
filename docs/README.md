@@ -7,6 +7,7 @@
 | 文档 | 用途 |
 | --- | --- |
 | [功能与模块手册](PRODUCT-CAPABILITY-MAP.md) | 从身份、项目、工单到验收和知识的完整功能地图 |
+| [项目来源、派工与执行控制](PRODUCTION-CONTROLS.md) | 来源观察、权限矩阵、任务依赖、成员额度和执行隔离 |
 | [配置 Contractor](CONFIGURATION.md) | 工作台、项目、模型、积分、渠道和执行端的配置入口 |
 | [第一次用执行端接单](QUICKSTART-RUNNER.md) | 完成一次真实的领取、执行、回传和验收 |
 | [界面与操作](WORKBENCH-FRONTEND-WORKSPACE.md) | 任务中心、会话、待办、Agent 和平台管理的使用说明 |

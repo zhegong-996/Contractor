@@ -1,3 +1,6 @@
+import { ProjectActions, type ProjectAction } from './project-actions.ts';
+import { SourceEvents, aclChange, figmaChange, verifySourceKey, type Origin } from './source-events.ts';
+import { mergeRecall } from './semantic-recall.ts';
 import { createHash } from 'node:crypto';
 import { engineeringDecisions, type EngineeringAction, type DecisionScope } from './engineering-decisions.ts';
 import type { Work, Start, IntakeDecision, ExecutionBlockKind, DeliveryEvidence, DeliveryIssue, DeliveryPull,
@@ -211,6 +214,7 @@ export async function openCollaboration(config: Settings, auth: ConsoleAuth, sen
     }),
   }, (id, actor, text) => member(projectById.get(id), actor) && !sensitiveFeishuText.test(text));
   const figmaAccess = new FigmaAccess(store.db);
+  const sourceEvents = new SourceEvents(store.db);
   const { hub, createWorker, registerAgent, nativeWorker, executionHome } = await openExecution(config.executionRuntime, config.agents, config.projects);
   store.db.exec(`
     CREATE TABLE IF NOT EXISTS workbench_binding (
@@ -247,6 +251,21 @@ export async function openCollaboration(config: Settings, auth: ConsoleAuth, sen
   const { projectById, account, member, mayStart, maintain, platformRight, canManageAccounts, projectFor, createProject, exportProjectTemplate,
     addProjectMember, removeProjectMember, setProjectMemberRole, guardAccountWithdrawal, projectAccess, withdrawAccountAuthority,
     transferProjectMaintainer, addProjectAgent, topicsFor, createTopic, isProjectReader } = directory;
+
+  const actionRules = new ProjectActions(store.db);
+  const allowsAction = (project: Project, actor: string, action: ProjectAction) =>
+    mayStart(project, actor) && (maintain(project, actor) || !actionRules.get(project.id).restricted.includes(action));
+  const mayDispatch = (project: Project, actor: string) => allowsAction(project, actor, 'dispatch');
+  function projectActions(actor: string, id: string, input?: Parameters<ProjectActions['change']>[1]) {
+    const project = projectFor(id, actor);
+    if (!maintain(project, actor)) throw new WorkbenchError('仅项目维护人可管理操作权限。', 403);
+    if (!input) return actionRules.get(id);
+    return store.atomic(() => {
+      const updated = actionRules.change(id, input);
+      audit(id, 'project.actions', { actor, ...updated });
+      return updated;
+    });
+  }
 
   function memberAvatar(actor: string, name: string, revision: string) {
     if (actor !== name && !canManageAccounts(actor)
@@ -590,6 +609,7 @@ export async function openCollaboration(config: Settings, auth: ConsoleAuth, sen
         enqueueIMPublication(mirror, actor, project, destination.id, topic!, profiles.view(account(actor)).displayName + '\n' + input.text, input.ticket);
       }
     });
+    recordInbound(id, 'web', { id: message, at: new Date().toISOString(), meta: {} }, topic);
     return { id: message };
   }
   const relatedProjects = (a: Project, b: Project) => {
@@ -633,8 +653,10 @@ export async function openCollaboration(config: Settings, auth: ConsoleAuth, sen
       ...extra.filter(ref => !refs.some(item => item.knowledge && sameResource(item, ref))), ...profiles];
   };
   const views = (project: Project) => availableRefs(project).map(ref => resourceView(project.id, ref));
-  const canAttach = (project: Project, ref: ProjectResource, actor: string, requester: string) => mayStart(project, actor)
+  const contributor = (project: Project, ref: ProjectResource, actor: string, requester: string) => mayStart(project, actor)
     && (ref.contributors ? ref.contributors.includes(actor) : actor === requester);
+  const canAttach = (project: Project, ref: ProjectResource, actor: string, requester: string) =>
+    contributor(project, ref, actor, requester) && allowsAction(project, actor, 'link');
   const deliveryTargets = (project: Project) => availableRefs(project).filter(ref =>
     ref.source === 'github' && ref.state === 'bound' && resourcePurpose(ref) === 'delivery');
 
@@ -678,9 +700,9 @@ export async function openCollaboration(config: Settings, auth: ConsoleAuth, sen
   }
   const canRecheckDelivery = (project: Project, actor: string, work: Work, repository: string) =>
     mayStart(project, actor) && deliveryTargets(project).some(ref => ref.externalId.toLowerCase() === repository.toLowerCase()
-      && (actor === work.requester || canAttach(project, ref, actor, work.requester)));
+      && (actor === work.requester || contributor(project, ref, actor, work.requester)));
   const authorizesDevelopment = (project: Project, target: DevelopmentTarget, actor: string) => deliveryTargets(project).some(ref =>
-    ref.externalId.toLowerCase() === target.repository.toLowerCase() && canAttach(project, ref, actor, actor)
+    ref.externalId.toLowerCase() === target.repository.toLowerCase() && contributor(project, ref, actor, actor)
     && ref.execution?.base === target.base && JSON.stringify(ref.execution?.paths) === JSON.stringify(target.paths));
   const developmentAuthorized = (work: Work, agentId = work.agent) => {
     if (!work.development) return true;
@@ -1069,9 +1091,9 @@ export async function openCollaboration(config: Settings, auth: ConsoleAuth, sen
 
   async function dispatchReadiness(actor: string, id: string, selection: Pick<Start, 'topic' | 'agent' | 'function' | 'target' | 'device' | 'personal'>) {
     const project = projectFor(id, actor);
-    if (!mayStart(project, actor)) throw new WorkbenchError('当前角色没有项目委托权限。', 403);
+    if (!mayDispatch(project, actor)) throw new WorkbenchError('当前角色没有项目委托权限。', 403);
     if (selection.topic && !topicsFor(project).some(topic => topic.id === selection.topic)) throw new WorkbenchError('未找到项目主题。', 404);
-    const agent = selectAgent(project, selection.topic, selection.agent, selection.function);
+    const agent = selectAgent(project, selection.topic, selection.agent, selection.function, selection);
     const checkedAt = new Date().toISOString();
     if (!agent) return { checkedAt, state: selection.agent && selection.agent !== 'auto' ? 'blocked' as const : 'waiting' as const,
       issues: [{ kind: 'routing', reason: '暂无唯一的在岗牵头 Agent，委托可交项目维护人确认。' }] };
@@ -1104,7 +1126,7 @@ export async function openCollaboration(config: Settings, auth: ConsoleAuth, sen
     }
     const pool: BudgetPool = selection.personal ? { kind: 'personal', subject: actor } : { kind: 'execution', subject: id };
     const agentPool = agentBudgetPool(id, agent.id);
-    const scopes = pointScopes(id, pool, agent.id);
+    const scopes = pointScopes(id, pool, agent.id, actor);
     const budgetIssue = points.admit(scopes) ?? poolBlock(pool) ?? poolBlock(agentPool);
     if (budgetIssue) issues.push({ kind: 'quota', reason: budgetIssue });
     let model = agent.model;
@@ -1124,7 +1146,7 @@ export async function openCollaboration(config: Settings, auth: ConsoleAuth, sen
     const quote = points.quote(provider, model);
     const pointIssue = !budgetIssue && points.admit(scopes, quote, true);
     if (pointIssue) issues.push({ kind: 'quota', reason: pointIssue });
-    if (!mayStart(projectFor(id, actor), actor)) throw new WorkbenchError('项目权限已变化。', 403);
+    if (!mayDispatch(projectFor(id, actor), actor)) throw new WorkbenchError('项目权限已变化。', 403);
     return { checkedAt, state: issues.length ? 'blocked' as const : waitingForDevice ? 'waiting-device' as const : 'ready' as const, issues,
       agent: { id: agent.id, name: agent.title, owner: agent.owner }, model, modelCatalogAt, provider,
       device: device ? { id: device.id, name: device.name } : capability.available && !capability.remote && !issues.some(issue => issue.kind === 'device')
@@ -1132,12 +1154,23 @@ export async function openCollaboration(config: Settings, auth: ConsoleAuth, sen
       estimate: points.estimate(quote) };
   }
 
-  function selectAgent(project: Project, topic?: string, explicit?: string, role?: string) {
+  function selectAgent(project: Project, topic?: string, explicit?: string, role?: string, selection?: Pick<Start, 'target' | 'device'>) {
     return selectProjectAgent(project.dispatch, { topic, explicit, function: role,
       parent: topicsFor(project).find(item => item.id === topic)?.parent,
       legacyLead: role ? config.functions.find(fn => fn.id === role)?.lead : undefined }, id => {
       const agent = agentById.get(id);
       return isActive(agent, project) ? agent : undefined;
+    }, agent => {
+      const target = selection?.target && deliveryTargets(project).find(ref => resourceView(project.id, ref).ref === selection.target);
+      const capability = executionCapabilities(agent);
+      if (!capability.available || selection?.target && (!target || !target.execution || !capability.code ||
+        !authorizesDevelopment(project, { repository: target.externalId, base: target.execution.base, paths: target.execution.paths }, agent.owner))) return Infinity;
+      let device: string | undefined;
+      try { device = selectDevice(project, agent, selection?.device, !!target); }
+      catch (error) { if (error instanceof WorkbenchError) return Infinity; throw error; }
+      const count = store.db.prepare(`SELECT COUNT(*) AS n FROM workbench_ticket w JOIN ticket t ON t.id=w.id
+        WHERE json_extract(w.value,'$.agent')=? AND json_extract(t.value,'$.ended') IS NULL`).get(agent.id)!;
+      return Number(count.n) + (device && !deviceReady(devices.get(device)!, agent.id) ? 1e9 : 0);
     });
   }
   function executionDecider(project: Project, work: Work) {
@@ -1409,8 +1442,9 @@ export async function openCollaboration(config: Settings, auth: ConsoleAuth, sen
         ? store.tickets.get(decision.ticket)?.title : undefined;
       const version = ticketTitle && decision.ticket ? workOf(decision.ticket)?.version ?? 1 : undefined;
       const acceptanceRevision = version && decision.kind === 'acceptance' && decision.ticket ? outputFor(decision.ticket)?.revision : undefined;
-      return { ...decision, ticketTitle, version, acceptanceRevision, notification: store.replyStatus(decisionReceipt(decision)) ?? 'no-channel',
-        ...(issue ? { detail: issue.detail } : {}),
+      const waiting = delegation ? waitingForDuties(delegation).map(duty => config.functions.find(f => f.id === duty)?.title ?? duty) : [];
+      return { ...decision, ticketTitle, version, acceptanceRevision, waiting, notification: store.replyStatus(decisionReceipt(decision)) ?? 'no-channel',
+        ...(issue ? { detail: issue.detail } : waiting.length ? { detail: '等待前置验收 · ' + waiting.join('、') } : {}),
         ...(channel && { request: { text: channel.request.request, topic: channel.request.topic, sender: channel.member,
           url: channel.request.trigger.url ?? channel.request.origin.url, reference: visibleReference(channel.request.reference, actor),
           sourceTicket: visibleTicket(channel.request.origin, actor), recovered: channel.request.recovered } }),
@@ -1443,8 +1477,13 @@ export async function openCollaboration(config: Settings, auth: ConsoleAuth, sen
     const ref = availableRefs(project).find(item => item.knowledge && resourceView(project.id, item).ref === resource);
     const connection = ref && knowledgeSource(project.id, ref, file);
     if (!connection || !member(project, connection.owner)) return;
-    const figmaKey = connection.figma ? connection.authority : undefined;
-    return { ...connection, figmaKey, authority: figmaKey ? figmaAccess.authority(figmaKey) : connection.authority };
+    const whole = sourceEvents.permission(project.id, resource);
+    const part = file && sourceEvents.permission(project.id, resource, file);
+    if (!whole.allowed || part && !part.allowed) return;
+    const generation = [whole.generation, part ? part.generation : 0];
+    const authority = generation.some(Boolean) ? digest([connection.authority, generation]) : connection.authority;
+    const figmaKey = connection.figma ? authority : undefined;
+    return { ...connection, figmaKey, authority: figmaKey ? figmaAccess.authority(figmaKey) : authority };
   };
   const connected = (entry: KnowledgeEntry) => {
     if (!entry.source) return true;
@@ -1766,6 +1805,7 @@ export async function openCollaboration(config: Settings, auth: ConsoleAuth, sen
     if (links.seen(id) || store.db.prepare('SELECT 1 FROM workbench_conversation_source WHERE message=?').get(id)) return;
     const trigger: Trigger = { id, source: 'octop', threads: [{ source: 'octop', id: key(connector.id, address.chat, address.thread ?? '') }],
       actor: { source: 'octop', id: address.sender }, human: true, addressed: address.direct ? 'direct' : 'mention', at, text, meta: {} };
+    if (recordInbound(project.id, 'octop', trigger, route.topic, undefined, action?.kind === 'work')) return;
     if (question) return consultTopic(actor, route.project, { topic: route.topic, ...question, nonce: id }, trigger, { address, account });
     if (action?.kind === 'work' && mayStart(project, actor)) {
       const reference = action.reference ? /^[0-9a-f]{32}$/.test(action.reference) ? action.reference : null : undefined;
@@ -1789,7 +1829,7 @@ export async function openCollaboration(config: Settings, auth: ConsoleAuth, sen
     im?: { address: OctopIMAddress; account: PlatformActor }, accepted?: (tickets: string[]) => void) {
     const plan = () => {
       const project = projectFor(projectId, actor);
-      if (!mayStart(project, actor)) throw new WorkbenchError('当前账号没有主题咨询权限。', 403);
+      if (!mayDispatch(project, actor)) throw new WorkbenchError('当前账号没有主题咨询权限。', 403);
       if ((trigger && (input.device || input.devices)) || (input.device && (input.devices || input.agents?.length !== 1)))
         throw new WorkbenchError('请在工作台为所选咨询 Agent 指定执行设备。', 409);
       const placements = new Map(input.devices?.map(({ agent, device }) => [agent, device]));
@@ -1955,7 +1995,7 @@ export async function openCollaboration(config: Settings, auth: ConsoleAuth, sen
     const rules = acceptedRules(project, actor, topic).filter(({ review }) =>
       !template?.product || digest(review.template ?? null) === digest(template));
     const entries = rules.map(({ entry }) => entry);
-    const entry = knowledge.search(entries, query.slice(0, 350), project.id)[0]
+    const entry = knowledge.search(entries, query.slice(0, 350), project.id, 'literal')[0]
       ?? (template?.product && entries.length === 1 ? entries[0] : undefined);
     return entry && { id: entry.id, revision: entry.revision };
   }
@@ -1971,7 +2011,8 @@ export async function openCollaboration(config: Settings, auth: ConsoleAuth, sen
       })) });
       if (!Array.isArray(ids) || ids.length > 6 || new Set(ids).size !== ids.length
         || ids.some(id => !entries.some(entry => entry.id === id))) throw new Error('Octop Memory 返回无效索引结果');
-      return ids.flatMap(id => {
+      const hybrid = mergeRecall(entries, query, ids.flatMap(id => entries.find(row => row.id === id) ?? []), 6);
+      return hybrid.flatMap(({ id }) => {
         const entry = knowledge.current(id);
         return entry && entries.some(candidate => candidate.id === id && candidate.revision === entry.revision)
           && currentProjectMemory(entry, project, actor) ? [entry] : [];
@@ -2907,8 +2948,15 @@ export async function openCollaboration(config: Settings, auth: ConsoleAuth, sen
   const receipts = executionReceipts(receiptJournal, hub, applyReceipt, receiptAuthorityCurrent);
 
   const claimWorkerJob = workerClaims(hub, devices, end.signal, {
+    parallel: config.executionRuntime === 'contractor' ? config.localConcurrency : undefined,
+    priority: lane => workOf(ticketOfLane(lane))?.priority === 'urgent' ? 1 : 0,
+    readOnly: lane => {
+      const work = workOf(ticketOfLane(lane));
+      return !!work && !work.development;
+    },
     homeForRun, pendingLanes: () => receiptJournal.pendingLanes(),
     affected(run, device) {
+      if (points.control().paused) return true;
       const scanned = discussions.run(run.id);
       if (scanned) {
         const project = projectById.get(scanned.project);
@@ -2924,6 +2972,7 @@ export async function openCollaboration(config: Settings, auth: ConsoleAuth, sen
           || !modelRouteCurrent(project, work.agent, workModelPurpose(work), manifest.actor?.modelRoute));
     },
     cancelUnknown(run, id, device) {
+      if (points.control().paused) return true;
       const ticket = ticketOfLane(run.lane);
       const work = workOf(ticket);
       const manifest = manifestFor(id);
@@ -2933,6 +2982,7 @@ export async function openCollaboration(config: Settings, auth: ConsoleAuth, sen
         || !!work && !!manifest && (!stageBasisCurrent(ticket, work, manifest) || !workerHarnessCurrent(work, manifest)) || !usable(ticket, manifest?.sources ?? []));
     },
     mayRedeliver(run, device) {
+      if (points.control().paused) return false;
       const id = ticketOfLane(run.lane);
       const manifest = manifestFor(run.id);
       const work = workOf(id);
@@ -2943,6 +2993,7 @@ export async function openCollaboration(config: Settings, auth: ConsoleAuth, sen
         && modelRouteCurrent(project, work.agent, workModelPurpose(work), manifest.actor?.modelRoute);
     },
     eligible(run, device, engines) {
+      if (points.control().paused) return false;
       if (digestProjects.has(run.rule)) return !device;
       const id = ticketOfLane(run.lane);
       const work = workOf(id);
@@ -2986,7 +3037,7 @@ export async function openCollaboration(config: Settings, auth: ConsoleAuth, sen
       }
       const pool = workPool(work);
       const agentPool = agentBudgetPool(project.id, agent.id);
-      const pointPools = pointScopes(project.id, pool, agent.id);
+      const pointPools = pointScopes(project.id, pool, agent.id, work.requester);
       const prior = job.session ? hub.runs(run.lane).findLast(item => item.id !== job.run && item.session === job.session) : undefined;
       let previous = manifestFor(job.run) ?? (prior && manifestFor(prior.id));
       let session = job.session;
@@ -3264,7 +3315,7 @@ export async function openCollaboration(config: Settings, auth: ConsoleAuth, sen
       };
       const reserved = store.atomic(() => {
         if (points.admit(pointPools, quote, true)) return false;
-        if (!budgets.reserve({ ...pool, project: project.id, owner: agent.owner, agent: agent.id, ticket: ticket.id, device: device?.id,
+        if (!budgets.reserve({ ...pool, project: project.id, owner: agent.owner, requester: work.requester, agent: agent.id, ticket: ticket.id, device: device?.id,
           run: job.run, attempt: job.attempt })) return false;
         points.reserve(job.run, job.attempt, quote);
         const assembly = executionEvidence.freeze(project.id, ticket.id, prepared, { ...manifest.actor, model: selectedAgent.model, isolation });
@@ -3433,7 +3484,7 @@ export async function openCollaboration(config: Settings, auth: ConsoleAuth, sen
         stop, rejected: deniedResolutions }, token, original);
     },
   } satisfies WorkerHub;
-  const worker = createWorker({ name: nativeWorker, wait: 0, capacity: 1, hub: workerHub, log(message) {
+  const worker = createWorker({ name: nativeWorker, wait: 0, capacity: config.executionRuntime === 'contractor' ? config.localConcurrency ?? 1 : 1, hub: workerHub, log(message) {
     const launched = /^run (\d+) .* turn \d+ started, pid \d+$/.exec(message);
     if (launched && !trackWorkerProcesses(Number(launched[1]), false, executionHome)) console.error('Contractor 执行进程追踪尚未确认');
     const status = /^run (\d+): (done|nothing|failed|cancelled|couldn't hand in the result)/.exec(message);
@@ -3485,8 +3536,8 @@ export async function openCollaboration(config: Settings, auth: ConsoleAuth, sen
     return { platform: '平台整理', personal: '个人 Agent', execution: '项目执行', agent: '当前 Agent' }[pool.kind] + '的本周期调用额度已用尽';
   }
 
-  function pointScopes(project: string, pool: BudgetPool, agent?: string): PointScope[] {
-    return [{ kind: 'project', subject: project }, pool, ...(agent ? [agentBudgetPool(project, agent)] : [])];
+  function pointScopes(project: string, pool: BudgetPool, agent?: string, requester?: string): PointScope[] {
+    return [{ kind: 'project', subject: project }, pool, ...(requester ? [{ kind: 'member' as const, subject: requester }] : []), ...(agent ? [agentBudgetPool(project, agent)] : [])];
   }
 
   function pointUsage(engine: string, usage: Usage | undefined, reported: Awaited<ReturnType<typeof modelReceipt>>) {
@@ -3494,7 +3545,9 @@ export async function openCollaboration(config: Settings, auth: ConsoleAuth, sen
   }
 
   const { start, resolveIntake } = openDispatchWorkflow(store, engine, octop, delegations, {
-    projectFor, mayStart, maintain, ticketFor, topicsFor, selectAgent, selectMaterials, relatedMemory, views, deliveryTargets,
+    projectFor, mayStart: mayDispatch, maySetPriority: (p, a) => allowsAction(p, a, 'priority'),
+    observeWeb: (p, event, topic) => recordInbound(p.id, 'web', event, topic),
+    maintain, ticketFor, topicsFor, selectAgent, selectMaterials, relatedMemory, views, deliveryTargets,
     canCheckout: repository => !!checkoutFor(config.attribution, repository), authorizesDevelopment, lessonFor, freezeTemplate, acceptanceMemory,
     askHuman, selectDevice, octopAuthority, version, acceptStart, resolveDelegation, closeDecision, audit,
   });
@@ -3594,10 +3647,20 @@ export async function openCollaboration(config: Settings, auth: ConsoleAuth, sen
     });
   }
 
+  function waitingForDuties(row: Delegation) {
+    const parent = workOf(row.parent);
+    const project = parent && projectById.get(parent.project);
+    const deps = project && delegationRule(project, row)?.after;
+    if (!deps?.length) return [];
+    const siblings = delegations.list(row.parent);
+    return deps.filter(duty => !siblings.some(s => s.agent === row.agent && s.version === row.version
+      && s.proposal.function === duty && s.state === 'completed' && !!delegationResult(s)));
+  }
+
   function delegationAuthority(work: Work): boolean {
     if (!work.delegatedVia) return true;
     const proposal = delegations.get(work.delegatedVia.delegation);
-    if (!proposal || !delegationSourcesCurrent(proposal)) return false;
+    if (!proposal || !delegationSourcesCurrent(proposal) || waitingForDuties(proposal).length) return false;
     const project = projectById.get(work.project);
     const rule = project && delegationRule(project, proposal);
     if (!rule || digest(rule) !== proposal.policy || proposal.state === 'dismissed') return false;
@@ -3620,13 +3683,23 @@ export async function openCollaboration(config: Settings, auth: ConsoleAuth, sen
     return rules.some(rule => !selected.some(row => row.agent === rule.from && row.proposal.function === rule.to));
   }
 
-  function queueDelegation(parent: string, run: number, attempt: number, nonce: string, json: string, manifest: Assembled) {
+  function queueDelegation(parent: string, run: number, attempt: number, nonce: string, json: string, manifest: Assembled, expand = true) {
     const work = requireValue(workOf(parent), '原工单不存在');
     if (recoveringDelegations(work)) return;
     const project = projectById.get(work.project)!;
     const requested = delegationProposal.parse(JSON.parse(json));
     const rule = requireValue(delegationRule(project, { agent: work.agent, proposal: requested }), '当前 Agent 没有该职责的转委托规则');
     const scope = rule.scope;
+    if (expand && scope && project.delegations.some(node => node.from === work.agent && node.after?.length)) {
+      // A proposal activates the configured graph, never arbitrary model-supplied edges or grants.
+      store.atomic(() => {
+        for (const node of project.delegations.filter(node => node.from === work.agent && node.scope)) {
+          queueDelegation(parent, run, attempt, nonce, JSON.stringify({ function: node.to,
+            title: node.scope!.title, request: node.scope!.request }), manifest, false);
+        }
+      });
+      return;
+    }
     const proposal = scope ? { function: requested.function, title: scope.title, request: scope.request } : requested;
     const id = key('agent-delegation', parent, String(work.version ?? 1), scope ? requested.function : nonce);
     const previous = delegations.get(id);
@@ -3669,11 +3742,14 @@ export async function openCollaboration(config: Settings, auth: ConsoleAuth, sen
     if (decision.action === 'create') {
       const rule = requireValue(delegationRule(project, row), '项目转委托规则已撤回', 409);
       if (digest(rule) !== row.policy || !delegationSourcesCurrent(row)) throw new WorkbenchError('转委托口径或资料已变化。', 409);
-      const agent = requireValue(selectAgent(project, work.topic, decision.agent, row.proposal.function), '请选择该项目职责下的在岗 Agent', 409);
-      for (let current: string | undefined = row.parent; current; current = workOf(current)?.parent)
-        if (workOf(current)?.agent === agent.id) throw new WorkbenchError('该 Agent 已在委托链上，不能循环委托。', 409);
+      const deps = waitingForDuties(row);
+      if (deps.length) throw new WorkbenchError('请先验收前置子任务：' + deps.join('、'), 409);
       const target = rule.repository && deliveryTargets(project).find(ref => ref.externalId.toLowerCase() === rule.repository!.toLowerCase());
       if (rule.repository && !target) throw new WorkbenchError('项目交付范围已变化。', 409);
+      const agent = requireValue(selectAgent(project, work.topic, decision.agent, row.proposal.function,
+        target ? { target: resourceView(project.id, target).ref } : undefined), '请选择该项目职责下的在岗 Agent', 409);
+      for (let current: string | undefined = row.parent; current; current = workOf(current)?.parent)
+        if (workOf(current)?.agent === agent.id) throw new WorkbenchError('该 Agent 已在委托链上，不能循环委托。', 409);
       const delegatedVia = { delegation: row.id, parent: row.parent, version: row.version, run: row.run, agent: row.agent, owner: row.owner };
       const trace: Trigger = { id: row.id, source: 'web', actor: { source: 'web', id: row.requester }, human: true,
         addressed: 'direct', at: new Date().toISOString(), threads: [{ source: 'workbench-case', id: row.id }],
@@ -3769,6 +3845,8 @@ export async function openCollaboration(config: Settings, auth: ConsoleAuth, sen
 
   function receiveNote(event: ChannelRequest) {
     return store.atomic(() => {
+      const scope = projectById.get(event.project);
+      if (scope && sourceEvents.observing(scope, event.sender.provider, event.trigger.id, event.trigger.at, event.topic, event.revision)) return;
       const previous = links.event(event.trigger.id);
       const ticket = previous?.ticket ?? links.ticket(event.origin);
       const actor = links.member(event.sender, event.trigger.at);
@@ -3800,6 +3878,7 @@ export async function openCollaboration(config: Settings, auth: ConsoleAuth, sen
     const actor = historyActor ?? links.member(input.sender, input.trigger.at);
     const project = projectById.get(projectId);
     if (!actor || !project || !mayStart(project, actor)) return false;
+    if (sourceEvents.observing(project, 'feishu', input.trigger.id, input.trigger.at, scope.mapping?.topic)) return true;
     const prior = links.event(input.trigger.id);
     if (prior) return !!prior.ticket && prior.request.project === projectId;
     input = routeFeishuInput(project, input);
@@ -3825,7 +3904,7 @@ export async function openCollaboration(config: Settings, auth: ConsoleAuth, sen
   }
 
   const { receiveChannel, mayReviewChannel, resolveChannel } = openChannelWorkflow(store, links, {
-    projectById, workOf, projectFor, member, mayStart, maintain, relatedProjects, topicsFor,
+    sourceEvents, projectById, workOf, projectFor, member, mayStart: mayDispatch, maintain, relatedProjects, topicsFor,
     feishuScope, routeFeishuInput, feishuTopic, isFeishuTopicRoot, discussionSources, executionDecider,
     routingMatch, mayLinkWork, linkOrigin, start, selectAgent, reply, askHuman, closeDecision, audit,
   });
@@ -4011,6 +4090,8 @@ export async function openCollaboration(config: Settings, auth: ConsoleAuth, sen
   function rememberDiscussion(input: DiscussionInput) {
     const { trigger, sender } = input;
     if (!trigger.human || trigger.meta.direct) return;
+    const scope = feishuScope(String(trigger.meta.chatId), trigger.meta.rootId ?? trigger.meta.threadId ?? trigger.meta.messageId);
+    if (scope.project && sourceEvents.observing(scope.project, 'feishu', trigger.id, trigger.at, scope.mapping?.topic)) return;
     recordMappedFeishuDiscussion(input);
     const chat = String(trigger.meta.chatId);
     const project = feishuScope(chat, trigger.meta.rootId ?? trigger.meta.threadId ?? trigger.meta.messageId).project;
@@ -4132,6 +4213,8 @@ export async function openCollaboration(config: Settings, auth: ConsoleAuth, sen
           if (removedIds.has(input.trigger.id)) continue;
           const { rootId, messageId } = input.trigger.meta;
           if (feishuScope(chat, rootId ?? input.trigger.meta.threadId ?? messageId).project?.id !== project.id) continue;
+          if (recordInbound(project.id, 'feishu', input.trigger, feishuTopic(project, chat, rootId),
+            input.updatedAt ? String(input.updatedAt) : undefined)) continue;
           trackFeishuThread(input.trigger);
           if (input.trigger.url) links.addFeishuPermalink(input.trigger.id, project.id, input.trigger.url);
           if (rootId) {
@@ -5014,7 +5097,7 @@ export async function openCollaboration(config: Settings, auth: ConsoleAuth, sen
       const child = row?.child && workOf(row.child);
       const visible = child && child.project === project.id && privateConsultationVisible(child, actor);
       const ready = !!row && !!delegationResult(row);
-      const state = ready ? '结果已齐' : !row ? '等待创建子单' : row.state === 'proposed' ? '等待确认分派'
+      const state = ready ? '结果已齐' : !row ? '等待创建子单' : waitingForDuties(row).length ? '等待前置验收 · ' + waitingForDuties(row).join('、') : row.state === 'proposed' ? '等待确认分派'
         : !visible ? '等待子单结果' : needed(row.child!, child) ? '等待资料授权'
         : row.result ? '需要重新核对' : store.tickets.get(row.child!)?.ended?.outcome === 'completed' ? '等待子单验收'
         : store.tickets.get(row.child!)?.ended ? '执行已结束，缺少结果' : '等待执行结果';
@@ -5029,7 +5112,7 @@ export async function openCollaboration(config: Settings, auth: ConsoleAuth, sen
   }
 
   function mayPrioritize(actor: string, ticket: Ticket, work: Work, project: Project) {
-    return !ticket.ended && !work.accepted && !work.consultation && mayStart(project, actor)
+    return !ticket.ended && !work.accepted && !work.consultation && allowsAction(project, actor, 'priority')
       && (maintain(project, actor) || work.requester === actor || work.deliveryLead === actor);
   }
   function setPriority(actor: string, id: string, input: { priority: Work['priority']; previous: Work['priority']; version: number; revision: number }) {
@@ -5623,11 +5706,35 @@ export async function openCollaboration(config: Settings, auth: ConsoleAuth, sen
     return { ...policy, revision: digest(policy) };
   }
 
+  function executionControl(actor: string) {
+    pointPolicy(actor);
+    const pending = store.db.prepare('SELECT count(*) AS n FROM workbench_budget_charge WHERE settled IS NULL').get()!;
+    return { ...points.control(), unsettled: Number(pending.n) };
+  }
+
+  function stopActiveRuns() {
+    for (const { run } of store.db.prepare('SELECT DISTINCT run FROM workbench_budget_charge WHERE settled IS NULL AND run>0').all()) {
+      const current = hub.run(Number(run));
+      if (current && !current.cancel_at && ['claimed', 'unknown'].includes(current.state)) hub.cancel(current.id);
+    }
+  }
+
+  function setExecutionControl(actor: string, paused: boolean, revision: number) {
+    store.atomic(() => {
+      const current = executionControl(actor);
+      if (current.paused === paused && current.revision === revision + 1) return;
+      if (!points.changeControl(paused, revision)) throw new WorkbenchError('执行状态已更新，请刷新再试。', 409);
+      audit('platform', 'execution.control', { actor, paused, revision: revision + 1 });
+    });
+    if (paused) stopActiveRuns();
+    return executionControl(actor);
+  }
+
   function platformPointBudgets(actor: string) {
     pointPolicy(actor);
     return [{ ...points.view(platformPool), label: '平台调度与整理', mayManage: true },
-      ...auth.listAccounts().filter(row => !row.disabled).map(row =>
-        ({ ...points.view({ kind: 'personal', subject: row.username }), label: row.username, mayManage: true }))];
+      ...auth.listAccounts().filter(row => !row.disabled).flatMap(row =>
+        (['member', 'personal'] as const).map(kind => ({ ...points.view({ kind, subject: row.username }), label: row.username, mayManage: true })))];
   }
 
   function setPointPolicy(actor: string, policy: PointPolicy, revision?: string) {
@@ -5943,7 +6050,7 @@ export async function openCollaboration(config: Settings, auth: ConsoleAuth, sen
         end.signal.throwIfAborted();
         const version = scope.version ?? metadata.version;
         const cached = initial.candidate ? knowledge.get(initial.candidate) : undefined;
-        const consistent = () => current()?.authority === connection.authority && figma.credentialVersion(scope) === credential
+        const consistent = () => !sourceEvents.mode(project).observe.includes('figma') && current()?.authority === connection.authority && figma.credentialVersion(scope) === credential
           && figmaAccess.get(key).generation === initial.generation;
         if (!credential || !consistent()) throw new WorkbenchError('Figma 授权已变化。', 409);
         const contents = cached && !cached.retirement && cached.source?.revision === version
@@ -5982,9 +6089,107 @@ export async function openCollaboration(config: Settings, auth: ConsoleAuth, sen
         if (end.signal.aborted) return;
         if (resource.knowledge?.format !== 'figma-node') continue;
         const connection = configuredSource(project, resourceView(project.id, resource).ref);
-        if (connection?.figma) await syncFigmaSource(project, connection, read).catch(() => {});
+        if (!connection?.figma) continue;
+        if (sourceEvents.mode(project).observe.includes('figma')) {
+          try {
+            const metadata = await read(connection.figma);
+            sourceEvents.observing(project, 'figma', connection.resource, new Date().toISOString(), resource.topic, metadata.version);
+          } catch (error) { if (error instanceof FigmaAccessUnavailable) rejectFigma(project.id, connection); }
+        } else await syncFigmaSource(project, connection, read).catch(() => {});
       }
     }
+  }
+
+  const collecting = new Set<Promise<void>>();
+  function recordInbound(projectId: string, source: Origin, trigger: Pick<Trigger, 'id' | 'at' | 'meta'>, topic?: string, revision?: string, routeCommand = false) {
+    const project = projectById.get(projectId);
+    if (!project) return true;
+    // Explicit work goes through the same reference and topic matching as a live event.
+    if (routeCommand && source !== 'web' && sourceEvents.mode(project).observe.includes(source)) return false;
+    if (sourceEvents.observing(project, source, trigger.id, trigger.at, topic, revision)) return true;
+    const targets = deliveryTargets(project).flatMap(ref => ref.execution && routesEvents(ref) && (!topic || !ref.topic || topic === ref.topic)
+      ? [{ repository: ref.externalId, branch: ref.execution.base }] : []);
+    const repository = trigger.meta.repository;
+    const pull = typeof trigger.meta.pullHead === 'string' ? trigger.meta.pullHead : undefined;
+    const commit = pull ?? (trigger.meta.githubComment as { commit?: string } | undefined)?.commit;
+    const comment = source === 'github' && typeof repository === 'string' && commit && availableRefs(project).some(ref =>
+      ref.source === 'github' && ref.state === 'bound' && ref.externalId.toLowerCase() === repository.toLowerCase())
+      ? { repository, sha: commit, pull: !!pull } : undefined;
+    // A provider outage must not hold the IM inbox or change the work mandate.
+    const task = sourceEvents.capture(project.id, { source, event: trigger.id, at: trigger.at, topic, revision }, targets, comment)
+      .catch(() => console.error('来源版本暂未留证')).finally(() => collecting.delete(task));
+    collecting.add(task);
+    return false;
+  }
+
+  async function receiveSourceHook(id: string, kind: 'figma' | 'acl', payload: unknown, token?: string) {
+    const project = projectById.get(id);
+    const slot = project?.sourceHooks?.[kind];
+    const secret = slot && process.env['CONTRACTOR_HOOK_' + slot];
+    const supplied = kind === 'figma' ? (payload as {passcode?: unknown} | null)?.passcode : token;
+    verifySourceKey(secret, supplied);
+    if (config.projects.flatMap(p => Object.values(p.sourceHooks ?? {}))
+      .some(other => other && other !== slot && process.env['CONTRACTOR_HOOK_' + other] === secret))
+      throw new WorkbenchError('请按项目和用途分别配置来源凭据。', 403);
+    if (!project) throw new WorkbenchError('来源不可用。', 403);
+    if (kind === 'acl') {
+      const input = aclChange.parse(payload);
+      const ref = availableRefs(project).find(row => row.state === 'bound' && resourceView(id, row).ref === input.resource);
+      if (!ref?.knowledge || (input.path !== undefined || ref.source !== 'github') && !knowledgeSource(id, ref, input.path)) throw new WorkbenchError('找不到已连接的资料。', 404);
+      const source = ref.source === 'github' ? 'github' : ref.source === 'figma' ? 'figma' : 'feishu-doc';
+      const changed = store.atomic(() => sourceEvents.change(id, input, source));
+      if (changed && !input.allowed) {
+        for (const ticket of store.tickets.open()) {
+          if (workOf(ticket.id)?.project !== id) continue;
+          for (const run of runsFor(ticket.id)) {
+            if (!['claimed', 'unknown'].includes(run.state)) continue;
+            const manifest = manifestFor(run.id);
+            if (manifest && (!usable(ticket.id, manifest.sources) || !childResultsUsable(manifest))) hub.cancel(run.id);
+          }
+        }
+      }
+      return { changed };
+    }
+    const event = figmaChange.parse(payload);
+    if (event.event_type === 'PING') return { ok: true };
+    let matched = 0;
+    for (const ref of availableRefs(project)) {
+      if (ref.knowledge?.format !== 'figma-node') continue;
+      const connection = configuredSource(project, resourceView(id, ref).ref);
+      if (!connection?.figma || connection.figma.file !== event.file_key) continue;
+      matched++;
+      const stamp = digest([event.webhook_id, event.event_type, event.timestamp, connection.resource, event.version_id]);
+      if (sourceEvents.has(id, 'figma', stamp, event.version_id)) continue;
+      if (event.event_type === 'FILE_DELETE') {
+        if (sourceEvents.record(id, { event: stamp, source: 'figma', at: event.timestamp, revision: event.version_id, decision: 'revoked' }))
+          rejectFigma(id, connection);
+        continue;
+      }
+      if (sourceEvents.observing(project, 'figma', stamp, event.timestamp, ref.topic, event.version_id)) continue;
+      // A webhook is a wake-up only. Fetch the currently granted node, never a URL or body supplied by the caller.
+      const active = figmaSyncs.get(connection.figmaKey!);
+      if (active) await active.catch(() => {});
+      if (sourceEvents.has(id, 'figma', stamp, event.version_id)) continue;
+      await syncFigmaSource(project, connection);
+      sourceEvents.record(id, { event: stamp, source: 'figma', at: event.timestamp, topic: ref.topic,
+        revision: event.version_id, decision: 'received' });
+    }
+    return { matched };
+  }
+
+  function sourceLog(actor: string, id: string, before?: number) {
+    const project = projectFor(id, actor);
+    if (!maintain(project, actor)) throw new WorkbenchError('由项目维护人核对来源。', 403);
+    return { ...sourceEvents.mode(project), entries: sourceEvents.recent(id, before) };
+  }
+  function setSourceMode(actor: string, id: string, input: Parameters<SourceEvents['setMode']>[1]) {
+    const project = projectFor(id, actor);
+    if (!maintain(project, actor)) throw new WorkbenchError('由项目维护人管理来源。', 403);
+    return store.atomic(() => {
+      const updated = sourceEvents.setMode(project, input);
+      audit(id, 'project.source-mode', { actor, ...input });
+      return updated;
+    });
   }
 
   function figmaSourceStatus(actor: string, projectId: string) {
@@ -6008,11 +6213,14 @@ export async function openCollaboration(config: Settings, auth: ConsoleAuth, sen
     const connection = configuredSource(project, input.resource, input.path);
     if (!connection || connection.owner !== actor || !mayStart(project, actor))
       throw new WorkbenchError('由有协作权限的资料负责人接入指定正文。', 403);
+    const provider = connection.figma ? 'figma' : connection.reference ? 'feishu-doc' : 'github';
+    if (sourceEvents.mode(project).observe.includes(provider) && sourceEvents.observing(project, provider, digest(input), new Date().toISOString()))
+      throw new WorkbenchError('来源处于观察模式，已记录拟归属，未导入正文。', 409);
     if (connection.figma) return syncFigmaSource(project, connection);
     const contents = await readSource(connection, project.id);
     return store.atomic(() => {
       projectFor(projectId, actor);
-      if (configuredSource(project, input.resource, input.path)?.authority !== contents.source.authority)
+      if (sourceEvents.mode(project).observe.includes(provider) || configuredSource(project, input.resource, input.path)?.authority !== contents.source.authority)
         throw new WorkbenchError('资料接入授权已变化。', 409);
       return saveImported(project, connection, contents);
     });
@@ -6045,7 +6253,8 @@ export async function openCollaboration(config: Settings, auth: ConsoleAuth, sen
     const latest = (await readSource(connection, project.id)).source;
     if (latest.fingerprint !== source.fingerprint) throw new WorkbenchError('原资料已有新版本，请重新接入并核对。', 409);
     store.atomic(() => {
-      projectFor(project.id, actor);
+      const scope = projectFor(project.id, actor);
+      if (!allowsAction(scope, actor, 'publish') || !connected(entry)) throw new WorkbenchError('资料或采用权限已变化。', 403);
       const current = requireValue(knowledge.get(entry.id, revision), '知识候选已更新，请重新核对。', 409);
       const head = knowledge.sourceHead(project.id, source);
       if (head?.id !== entry.replaces?.id || head?.revision !== entry.replaces?.revision || replaces && !entry.replaces)
@@ -6193,7 +6402,7 @@ export async function openCollaboration(config: Settings, auth: ConsoleAuth, sen
             const execution = ref.execution!;
             const template = execution.deliveryTemplate;
             const eligibleAgents = config.agents.filter(agent => isActive(agent, p)
-              && executionCapabilities(agent).code && canAttach(p, ref, agent.owner, agent.owner)).map(agent => agent.id);
+              && executionCapabilities(agent).code && contributor(p, ref, agent.owner, agent.owner)).map(agent => agent.id);
             return { ...resourceView(p.id, ref), eligibleAgents, stages: template?.stages,
               product: template?.product && { cases: [...(template.product.browser?.cases ?? []), ...(template.product.manual ?? [])],
                 version: template.version },
@@ -6201,7 +6410,7 @@ export async function openCollaboration(config: Settings, auth: ConsoleAuth, sen
                 checks: (execution.requiredChecks ?? defaultChecks).map(check => check.name),
                 independentReview: !!template?.reviewerIds?.length, environment: execution.requiredDeployment?.environment } : undefined };
           }),
-        mayStart: mayStart(p, actor), maintain: maintain(p, actor),
+        mayStart: mayStart(p, actor), mayDispatch: mayDispatch(p, actor), maySetPriority: allowsAction(p, actor, 'priority'), maintain: maintain(p, actor),
         discussion: p.discussion ? { pending: maintain(p, actor) ? discussions.pendingCount(p.id) : 0 } : undefined })),
       agents: config.agents.flatMap(a => {
         const projects = a.projects.filter(id => ids.has(id) && member(projectById.get(id), a.owner) && octopVisible(a.id, actor));
@@ -6352,6 +6561,7 @@ export async function openCollaboration(config: Settings, auth: ConsoleAuth, sen
     tick = Promise.resolve().then(async () => {
       receipts.recover();
       hub.tick();
+      if (points.control().paused) stopActiveRuns();
       engine.evaluateDue();
       effects.kick();
       const now = Date.now();
@@ -6598,7 +6808,7 @@ export async function openCollaboration(config: Settings, auth: ConsoleAuth, sen
     receiveChannel, receiveNote, resolveChannel, resolveChannelFromHttp, channelView, confirmAccount, refreshDelivery, refreshIssue,
     workspaceSearch, setPriority, setWatching: workRecords.setWatching, engineeringActionFor, engineeringHealth, rememberDiscussion, trackFeishuThread, refreshFeishuHistory, discussionView, discussionRevisions, resolveDiscussion, needsYou, answerDecision, resolveIntake, handoff,
     memoryHome, memoryUses, projectKnowledgeGraph, setMemoryPin, budgetPools, agentBudgets, setBudget, setAgentBudget,
-    projectUsage, projectPointBudgets, pointLimit, setPointLimit, setPointPolicy, pointPolicy, pointControl: () => points.status(),
+    projectUsage, projectPointBudgets, pointLimit, setPointLimit, setPointPolicy, pointPolicy, pointControl: () => points.status(), executionControl, setExecutionControl,
     octopCatalog, publishOctopSkill, trialOctopSkill, shareOctop, mountOctop, createOctop, publishOctopTemplate, normalizeOctopFeishu,
     cloneOctop(actor: string, id: string, input: { title: string; nonce: string; agent: string; revision: string }) {
       const { title, nonce, agent, revision } = input;
@@ -6918,11 +7128,18 @@ export async function openCollaboration(config: Settings, auth: ConsoleAuth, sen
         return record;
       });
     },
-    importKnowledge, knowledgePreview, refreshFigma, figmaSourceStatus,
+    importKnowledge, knowledgePreview, refreshFigma, figmaSourceStatus, recordInbound, receiveSourceHook, sourceLog, setSourceMode, projectActions,
+    feishuAnswerHint(sender: PlatformActor, trigger: Trigger, text: string) {
+      const actor = links.member(sender, trigger.at);
+      if (!actor || !send || !trigger.human || !account(actor) || sender.provider !== 'feishu' ||
+        sender.namespace !== config.feishu?.appId || dmAccount(actor)?.id !== sender.id) return;
+      queueReply({ id: key('feishu-answer-hint', trigger.id), kind: 'notice', text,
+        channel: { source: 'feishu', thread: 'feishu:person:' + actor, address: { userId: sender.id } } });
+    },
     publish(actor: string, id: string, revision: string, replaces?: KnowledgeRef) {
       const entry = requireValue(knowledge.get(id), '找不到知识候选。');
       const project = projectFor(entry.project, actor);
-      if (entry.owner !== actor || !mayStart(project, actor)) throw new WorkbenchError('由有协作权限的知识负责人采用。', 403);
+      if (entry.owner !== actor || !allowsAction(project, actor, 'publish')) throw new WorkbenchError('由有采用权限的知识负责人操作。', 403);
       if (entry.state !== 'candidate' || entry.revision !== revision) throw new WorkbenchError('知识候选已更新，请重新核对。', 409);
       if (entry.source) return adoptImported(actor, { ...entry, source: entry.source }, revision, replaces);
       store.atomic(() => adoptKnowledge(actor, entry, revision, replaces));
@@ -7008,7 +7225,7 @@ export async function openCollaboration(config: Settings, auth: ConsoleAuth, sen
           evidence: lesson.observation.evidence, observedAt: lesson.observation.at } : undefined;
         return {
           ...e, learning, directory: e.visibility === 'restricted' && e.owner === actor ? knowledge.directory(e) : undefined,
-          acceptedSource: acceptedKnowledgeSource(e, true), canPublish: e.owner === actor && mayStart(project, actor) && e.state === 'candidate' && !e.draft?.needsReview && !!e.conditions.trim()
+          acceptedSource: acceptedKnowledgeSource(e, true), canPublish: e.owner === actor && allowsAction(project, actor, 'publish') && e.state === 'candidate' && !e.draft?.needsReview && !!e.conditions.trim()
             && (!e.replaces || !!predecessor && !predecessor.retirement?.replacement) && entryEvidence(e, new Set(), true),
           canReview: e.owner === actor && mayStart(project, actor) && e.state === 'candidate' && !e.source,
           canDraft: e.owner === actor && mayStart(project, actor) && e.state === 'candidate' && !e.source
@@ -7023,7 +7240,7 @@ export async function openCollaboration(config: Settings, auth: ConsoleAuth, sen
           }),
         };
       };
-      if (query) return knowledge.search(read, query, actor).map(present);
+      if (query) return knowledge.search(read, query, actor, 'browse').map(present);
       if (history) return read.map(present);
       return entries.filter(e => canDiscoverEntry(e, actor) && entryEvidence(e)).map(e => canReadEntry(e, actor) ? present(e)
         : { id: e.id, title: e.title, owner: e.owner, visibility: e.visibility, state: e.state, kind: e.kind });
@@ -7105,7 +7322,7 @@ export async function openCollaboration(config: Settings, auth: ConsoleAuth, sen
       clearInterval(timer);
       end.abort();
       await tick;
-      await Promise.allSettled([...historyReads.values(), ...figmaSyncs.values()]);
+      await Promise.allSettled([...historyReads.values(), ...figmaSyncs.values(), ...collecting]);
       await personalConversations.close();
       await effects.drain();
       channelDb?.close();

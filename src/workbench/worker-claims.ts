@@ -6,6 +6,9 @@ import { isRemoteDevice, type Device, type DeviceJob, type Devices, type Release
 
 type WorkResponse = { job?: DeviceJob | null; cancel?: number[]; release?: ReleasedLease };
 type ClaimRules = {
+  priority?: (lane: string) => number;
+  parallel?: number;
+  readOnly?: (lane: string) => boolean;
   affected: (run: Run, device?: Device) => boolean;
   cancelUnknown: (run: Run, id: number, device?: Device) => boolean;
   mayRedeliver: (run: Run, device: Device) => boolean;
@@ -35,7 +38,10 @@ export function workerClaims(hub: Pick<ExecutionHub, 'heartbeat' | 'cancels' | '
     if (!isRemoteDevice(device)) for (const id of cancel) {
       if (!trackWorkerProcesses(id, true, rules.homeForRun(id))) console.error('Contractor 等待核对受托执行的进程谱系');
     }
-    if (signal.aborted || running.length) return { cancel };
+    // Only the trusted local Contractor worker may fill more than one slot.
+    // Keep device leases, code writers and background jobs exclusive.
+    if (signal.aborted || running.length && (device || running.length >= (rules.parallel ?? 1)
+      || running.some(id => !rules.readOnly?.(readRun(id)?.lane ?? '')))) return { cancel };
     const held = device && devices.held(device.id);
     if (device && held) {
       const run = readRun(held.run);
@@ -49,7 +55,8 @@ export function workerClaims(hub: Pick<ExecutionHub, 'heartbeat' | 'cancels' | '
     }
     if (request.capacity === false || device && !device.active || cancel.length) return { cancel };
     const unsettled = rules.pendingLanes();
-    const job = hub.claimNext(worker, request.claim, run => !unsettled.has(run.lane) && rules.eligible(run, device, request.engines));
+    const job = hub.claimNext(worker, request.claim, run => !unsettled.has(run.lane)
+      && (!running.length || !!rules.readOnly?.(run.lane)) && rules.eligible(run, device, request.engines), rules.priority);
     if (!job) return {};
     if (device) devices.hold(device.id, request.claim, job);
     devices.bindRun(job.run, job.attempt, device?.id);

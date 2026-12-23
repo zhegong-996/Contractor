@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import type { Trigger } from '../../upstream/superagent/src/core/index.ts';
 import { feishuTrigger, feishuTriggerId } from '../upstream.ts';
 import type { ConsoleAuth } from '../console-auth.ts';
-import { channelCommand, feishuCommandText, feishuConsultation, messageRef, type ChannelRef, type PlatformActor } from './channel-links.ts';
+import { yieldsToPeer, answerHint, channelCommand, feishuCommandText, feishuConsultation, messageRef, type ChannelRef, type PlatformActor } from './channel-links.ts';
 import type { Collaboration } from './collaboration.ts';
 import { WorkbenchError } from './errors.ts';
 import type { Settings } from './config.ts';
@@ -18,7 +18,7 @@ import { startOctopIM } from './octop-im.ts';
 import { octopIMEvent, type OctopIMTransport } from './octop-im-contract.ts';
 
 type ChannelIntake = Pick<Collaboration,
-  'receiveOctopIM' | 'activationIdentityAvailable' | 'activation' | 'proveAccount' | 'channelMember' | 'answerDecision'
+  'recordInbound' | 'feishuAnswerHint' | 'receiveOctopIM' | 'activationIdentityAvailable' | 'activation' | 'proveAccount' | 'channelMember' | 'answerDecision'
   | 'channelEventSeen' | 'githubRouteScope' | 'receiveChannel' | 'rememberDiscussion' | 'githubRepositories'
   | 'tracksPull' | 'githubCheckpoint' | 'refreshGithubEvidence' | 'githubProject' | 'channelTicket'
   | 'refreshDelivery' | 'refreshIssue' | 'receiveNote' | 'refreshFeishuHistory' | 'recoveredFeishuEvent'
@@ -114,8 +114,9 @@ export async function openIntake(config: Pick<Settings, 'feishu' | 'crossChannel
         }
       }
       const parent = sender.provider === 'feishu' && trigger.meta.parentId;
-      collaboration.receiveChannel({ project, origin, sender, trigger, agent: action.agent, request: action.request, topic, revision,
+      const outcome = collaboration.receiveChannel({ project, origin, sender, trigger, agent: action.agent, request: action.request, topic, revision,
         parentMessage: typeof parent === 'string' ? messageRef(feishuTriggerId(parent)) : undefined }, reference);
+      if (outcome.status === 'would_attach' || outcome.status === 'would_review') return;
       if (sender.provider === 'feishu' && feishu) collaboration.rememberDiscussion(discussionInput(trigger, feishu.appId));
     };
 
@@ -130,6 +131,8 @@ export async function openIntake(config: Pick<Settings, 'feishu' | 'crossChannel
       async consume(input) {
         const project = collaboration.githubProject(input.repository.name, input.origin);
         if (!project) return;
+        if (collaboration.recordInbound(project.id, 'github', input.trigger, undefined, input.revision,
+          !input.note && !input.evidence && channelCommand(input.text)?.kind === 'work')) return;
         if (input.evidence === 'pull') {
           if (collaboration.channelTicket(input.origin)) await collaboration.refreshDelivery(input.origin, project.id);
         } else if (input.evidence === 'issue') {
@@ -168,6 +171,7 @@ export async function openIntake(config: Pick<Settings, 'feishu' | 'crossChannel
         const content = feishuIngressText(event.content, event.message_type);
         if (!content?.trim()) return;
         const mentions: { id: string; key?: string; name?: string }[] = Array.isArray(event.mentions) ? event.mentions : [];
+        if (event.chat_type !== 'p2p' && yieldsToPeer(mentions, feishu)) return;
         const normalized = { ...event, root_id: event.root_id || undefined, parent_id: event.parent_id || event.reply_to || undefined,
           thread_id: event.thread_id || undefined, content };
         const trigger = feishuTrigger(normalized, feishu.botId, feishu.appId) as Trigger | undefined;
@@ -185,6 +189,13 @@ export async function openIntake(config: Pick<Settings, 'feishu' | 'crossChannel
         const project = collaboration.feishuProject(chat, root);
         const topic = project && collaboration.feishuTopic(project, chat, root);
         if (trigger.channel && typeof root === 'string') trigger.channel.address.topicRoot = root;
+        if (project && !trigger.meta.direct && collaboration.recordInbound(project.id, 'feishu', trigger, topic,
+          input.updatedAt ? String(input.updatedAt) : undefined, !!(config.crossChannel && trigger.addressed && channelCommand(text)?.kind === 'work'))) return;
+        const hint = answerHint(text, !!trigger.meta.direct, trigger.meta.rootId);
+        if (hint) {
+          if (trigger.meta.direct || project) collaboration.feishuAnswerHint(sender, trigger, hint);
+          return;
+        }
         const question = feishuConsultation(text);
         if (question && project && !trigger.meta.direct) {
           await collaboration.receiveFeishuConsultation(project, trigger, question);
@@ -223,9 +234,12 @@ export async function openIntake(config: Pick<Settings, 'feishu' | 'crossChannel
           const ticket = (config.crossChannel && typeof parent === 'string' && !collaboration.isFeishuTopicRoot(project, chat, parent)
             && collaboration.channelTicket(messageRef(feishuTriggerId(parent)))) || (!anchored && (
               (config.crossChannel && collaboration.channelTicket(origin)) || collaboration.rootThread(project.id, thread.source, thread.id)));
-          if (!ticket) return;
-          const [question] = collaboration.detail(actor.username, ticket).questions;
-          if (!question) return;
+          const questions = ticket && collaboration.detail(actor.username, ticket).questions;
+          const question = questions && questions.length === 1 && questions[0];
+          if (!ticket || !question) {
+            collaboration.feishuAnswerHint(sender, trigger, '这里没有唯一可答复的问题，请在工作台待办中选择对应问题。');
+            return;
+          }
           const value = prose.parse(answer[1]);
           collaboration.reply(actor.username, ticket, { card: question.id, nonce: trigger.id,
             ...(/^\d+$/.test(value) ? { choice: Number(value) - 1 } : { text: value }) }, trigger);

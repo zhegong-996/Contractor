@@ -2,6 +2,7 @@ import type { Trigger } from '../../upstream/superagent/src/core/index.ts';
 import { sensitiveFeishuText } from '../feishu-sources.ts';
 import type { SuperAgentStore } from '../superagent-ports.ts';
 import { messageRef, type ChannelLinks, type ChannelRef, type ChannelRequest, type PendingRequest } from './channel-links.ts';
+import type { SourceEvents } from './source-events.ts';
 import type { Project } from './config.ts';
 import { requireValue, WorkbenchError } from './errors.ts';
 import { digest } from './knowledge.ts';
@@ -9,6 +10,7 @@ import type { ProjectTopic } from './project-resources.ts';
 import type { IntakeDecision, Start, Work } from './work-types.ts';
 
 type ChannelPorts = {
+  sourceEvents: SourceEvents;
   projectById: ReadonlyMap<string, Project>;
   workOf: (id: string) => Work | undefined;
   projectFor: (id: string, actor: string) => Project;
@@ -82,6 +84,19 @@ export function openChannelWorkflow(store: Pick<SuperAgentStore, 'atomic'>, link
         askHuman(project, { kind: 'channel', subject: event.trigger.id, title: '有一条跨渠道请求需要确认归属', detail: reason });
         return { status: 'pending' as const };
       };
+      const observed = ports.sourceEvents.observed(project.id, event.sender.provider, event.trigger.id, event.revision);
+      if (observed) return { status: observed };
+      if (ports.sourceEvents.mode(project).observe.includes(event.sender.provider)) {
+        const refs = [event.origin, ...(event.parentMessage ? [event.parentMessage] : []),
+          ...(reference && typeof reference !== 'string' ? [reference] : [])];
+        const proposal = routingMatch(project, actor, refs, typeof reference === 'string' ? reference : undefined);
+        const conflict = !!proposal.reason || reference === null || !!event.recovered ||
+          (proposal.ticket ? !!(event.topic && workOf(proposal.ticket)?.topic && workOf(proposal.ticket)?.topic !== event.topic)
+            : typeof reference !== 'object' || !!(reference?.project && reference.project !== project.id)
+              || !selectAgent(project, event.topic, event.agent));
+        ports.sourceEvents.observing(project, event.sender.provider, event.trigger.id, event.trigger.at, event.topic, event.revision, conflict);
+        return { status: conflict ? 'would_review' as const : 'would_attach' as const };
+      }
       if (event.recovered) return pending('飞书补读找回原命令，请核对原话题后确认。');
       if (reference === null) return pending('引用无法核对，需由项目维护人确认。');
       const refs = [event.origin, ...(event.parentMessage ? [event.parentMessage] : []), ...(reference && typeof reference !== 'string' ? [reference] : [])];

@@ -1,3 +1,5 @@
+import { sourceModeEdit } from './source-events.ts';
+import { actionEdit } from './project-actions.ts';
 import { engineeringAction } from './engineering-decisions.ts';
 import { codeDeltaSchema } from './code-bundle.ts';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
@@ -418,6 +420,11 @@ async function serve(release: () => void) {
       const [view, item = '', action, reference] = parts;
       const post = req.method === 'POST';
       const get = req.method === 'GET';
+      if (post && view === 'source-hooks' && parts.length === 3 && (action === 'figma' || action === 'acl')) {
+        const token = /^Bearer ([^ ]+)$/.exec(req.headers.authorization ?? '')?.[1];
+        json(res, 200, await work.receiveSourceHook(item, action, await body(req, 32768), token));
+        return;
+      }
       if (post && view === 'auth' && item === 'im' && action === 'qr' && !reference) {
         if (browserOrigin !== publicWorkbench?.origin || req.headers.origin !== browserOrigin)
           throw new WorkbenchError('请从团队工作台获取登录二维码。', 403);
@@ -787,6 +794,12 @@ async function serve(release: () => void) {
       }
       else if (post && view === 'project' && item && action === 'engineering-team' && !reference)
         output = work.applyEngineeringTeam(actor, item, engineeringTeamInput.parse(await body(req)));
+      else if ((get || post) && view === 'project' && item && action === 'actions' && !reference)
+        output = work.projectActions(actor, item, post ? actionEdit.parse(await body(req)) : undefined);
+      else if (post && view === 'project' && item && action === 'source-mode' && !reference)
+        output = work.setSourceMode(actor, item, sourceModeEdit.parse(await body(req)));
+      else if (get && view === 'project' && item && action === 'source-events' && !reference)
+        output = work.sourceLog(actor, item, z.coerce.number().int().positive().optional().parse(url.searchParams.get('before') ?? undefined));
       else if (get && view === 'project' && item && action === 'routing' && !reference) output = work.projectRouting(actor, item);
       else if (get && view === 'project' && item && action === 'worker-harness' && reference)
         output = work.workerHarness(actor, item, id.parse(reference));
@@ -847,6 +860,11 @@ async function serve(release: () => void) {
       }
       else if (post && view === 'knowledge' && item && action === 'pin')
         work.setMemoryPin(actor, item, z.object({ pinned: z.boolean() }).strict().parse(await body(req)).pinned);
+      else if (get && view === 'budget' && item === 'execution') output = work.executionControl(actor);
+      else if (post && view === 'budget' && item === 'execution') {
+        const { paused, revision } = z.object({ paused: z.boolean(), revision: z.number().int().nonnegative() }).strict().parse(await body(req));
+        output = work.setExecutionControl(actor, paused, revision);
+      }
       else if (get && view === 'budget' && item === 'points-policy') output = work.pointPolicy(actor);
       else if (get && view === 'budget' && item === 'points-status') output = work.pointControl();
       else if (post && view === 'budget' && item === 'points-policy') {

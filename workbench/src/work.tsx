@@ -126,7 +126,7 @@ export function WorkPage(props: PageProps) {
   if (view === 'board' && !route.item) return <section className="work-desk" aria-label="任务">
     <header className="work-desk-header">
       <div className="work-desk-title"><h1>任务</h1>
-        {project.mayStart && <Button size="sm" onClick={add}><Plus size={16} />新建工单</Button>}</div>
+        {project.mayDispatch && <Button size="sm" onClick={add}><Plus size={16} />新建工单</Button>}</div>
       <div className="work-desk-controls">
         <div className="work-desk-views">{scopeFilter}{viewFilter}</div>
         <div className="work-desk-filters">{taskFilters}
@@ -145,7 +145,7 @@ export function WorkPage(props: PageProps) {
   return <div className="split" data-has-detail={!!route.item}>
     {view === 'list' && <aside className="split-list" aria-label="项目工单列表">
       <div className="list-header">
-        <div className="list-title"><h1>任务</h1>{project.mayStart && <IconButton label="新建工单" onClick={add}><Plus /></IconButton>}</div>
+        <div className="list-title"><h1>任务</h1>{project.mayDispatch && <IconButton label="新建工单" onClick={add}><Plus /></IconButton>}</div>
         {scopeFilter}{viewFilter}{taskFilters}
       </div>
       <div className="list-scroll" {...listScroll}>
@@ -278,7 +278,7 @@ function TicketDetail(props: PageProps & { ticket: Ticket; tab: WorkTab }) {
             {ticket.watching ? <BellRing /> : <Bell />}</IconButton>
           <IconButton label={side ? '隐藏工单属性' : '显示工单属性'} aria-expanded={side} onClick={() => setInspector(previous => ({ ...previous, [layout]: !previous[layout] }))}>
             {side ? <PanelRightClose /> : <PanelRightOpen />}</IconButton>
-          {project.mayStart && <IconButton label="新建子工单" onClick={() => props.openTask({ parent: ticket.id, topic: ticket.work.topic })}><Plus /></IconButton>}
+          {project.mayDispatch && <IconButton label="新建子工单" onClick={() => props.openTask({ parent: ticket.id, topic: ticket.work.topic })}><Plus /></IconButton>}
         </div>
       </div>
       {route.decision && !routedDecision && <span className="ticket-decision-state" role="status">这项待办已处理或已更新</span>}

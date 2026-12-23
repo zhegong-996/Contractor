@@ -17,10 +17,12 @@ type IntakeChoice = { action: 'create'; agent?: string } | { action: 'dismiss' }
 type DispatchPorts = {
   projectFor: (id: string, actor: string) => Project;
   mayStart: (project: Project, actor: string) => boolean;
+  maySetPriority: (project: Project, actor: string) => boolean;
+  observeWeb: (project: Project, trigger: Trigger, topic?: string) => void;
   maintain: (project: Project, actor: string) => boolean;
   ticketFor: (id: string, actor: string) => { project: Project; work: Work };
   topicsFor: (project: Project) => ProjectTopic[];
-  selectAgent: (project: Project, topic?: string, agent?: string, role?: string) => Agent | undefined;
+  selectAgent: (project: Project, topic?: string, agent?: string, role?: string, selection?: Pick<Start, 'target' | 'device'>) => Agent | undefined;
   selectMaterials: (project: string, actor: string, ids: string[]) => string[];
   relatedMemory: (project: Project, query: string, exclude: string[], skipAcceptance: boolean) => { id: string }[];
   views: (project: Project) => ResourceView[];
@@ -56,13 +58,15 @@ export function openDispatchWorkflow(store: Pick<SuperAgentStore, 'db' | 'atomic
   function start(actor: string, input: Start, external?: Trigger, immediate = false, consultation?: Work['consultation']) {
     const project = projectFor(input.project, actor);
     if (!mayStart(project, actor)) throw new WorkbenchError('当前角色没有项目委托权限。', 403);
+    if (input.priority === 'urgent' && !ports.maySetPriority(project, actor))
+      throw new WorkbenchError('当前角色不能设为紧急。', 403);
     const parent = input.parent ? ticketFor(input.parent, actor) : undefined;
     if (parent?.work.consultation?.private) throw new WorkbenchError('私有咨询不能作为派工来源。', 409);
     if (parent && parent.project.id !== project.id) throw new WorkbenchError('父工单属于其他项目。');
     const topic = input.topic ?? parent?.work.topic;
     if (topic && !topicsFor(project).some(item => item.id === topic)) throw new WorkbenchError('该主题不属于当前项目。', 400);
     if (input.goal && !project.goals.some(goal => goal.id === input.goal)) throw new WorkbenchError('请选择当前项目的目标。', 400);
-    const agent = selectAgent(project, topic, input.agent, input.function);
+    const agent = selectAgent(project, topic, input.agent, input.function, input);
     const material = selectMaterials(project.id, actor, input.material);
     if (input.personal && (!agent || agent.kind !== 'personal' || agent.owner !== actor || input.target))
       throw new WorkbenchError('个人代办请选择自己的个人 Agent，并使用只读任务。', 403);
@@ -130,6 +134,7 @@ export function openDispatchWorkflow(store: Pick<SuperAgentStore, 'db' | 'atomic
       ...(octopGrant && { octop: octopGrant }),
     } };
     engine.receive(trigger);
+    if (trigger.source === 'web') ports.observeWeb(project, trigger, topic);
     if (immediate) {
       const decision = acceptStart(trigger, project, agent);
       return { trigger: id, ticket: requireValue(decision.ticketId, '委托未获准，请核对范围与授权。', 409) };

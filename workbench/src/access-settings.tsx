@@ -1,3 +1,4 @@
+import { ProjectControls } from './project-controls.tsx';
 import { WorkspaceSearch } from './workspace-search.tsx';
 import { useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { Activity, ArrowLeft, Coins, Cpu, KeyRound, ListChecks, Plus, Route, ShieldCheck, UsersRound } from 'lucide-react';
@@ -15,6 +16,7 @@ import { PersonalProfileSettings } from './personal-profile.tsx';
 import { MyWorkers, PersonalAgentSettings, PlatformAssistantSettings } from './agent-settings.tsx';
 
 const actions = {
+  'project.actions': '调整项目操作权限', 'project.source-mode': '调整来源观察模式',
   'project.member-added': '添加成员', 'project.member-removed': '移除成员',
   'project.member-role-changed': '调整项目权限', 'project.maintainer-transferred': '交接维护权限',
   'project.routing-changed': '调整项目职责与路由',
@@ -53,6 +55,7 @@ export function ProjectPermissions({ project, actor, afterTransfer }: { project:
         </div>}
       </div>)}
     </Section>
+    <ProjectControls key={project} project={project} />
     <Section title="资料授权" action={<Button size="sm" variant="outline" onClick={() => editHours(true)}>设置有效期</Button>}>
       <div className="record-row"><span>新授权有效期</span><strong>{hours} 小时</strong></div>
     </Section>

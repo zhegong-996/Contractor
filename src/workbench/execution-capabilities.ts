@@ -12,7 +12,8 @@ export function executionCapabilities(agent: RunnerAgent) {
   const remote = config?.kind === 'remote' && !!agent.model?.trim()
     && (codex || agent.engine === 'acp' && config.provider === 'openai' && !!config.credential || agent.engine === 'claude' && ['ollama', 'deepseek'].includes(config.provider) && !config.credential);
   const harness = config?.kind === 'harness' && agent.engine === 'octop' && !!agent.model;
-  const available = local || remote || harness;
+  const container = config?.kind === 'container' && agent.engine === 'command' && !!config.image && !!agent.model;
+  const available = local || remote || harness || container;
   const reason = available ? undefined : !config ? '尚未配置隔离执行方式'
     : config.kind === 'test' ? '测试执行器不能在生产环境使用'
     : !agent.model?.trim() ? '尚未配置模型'
@@ -20,5 +21,5 @@ export function executionCapabilities(agent: RunnerAgent) {
     : '此引擎和模型服务尚未完成隔离适配';
   return { available, read: available, code: (local || remote) && (test || agent.engine === 'codex'),
     local, remote, registerDevice: local || remote, platformDigest: local,
-    boundary: test ? 'test' : remote ? 'remote' : local ? 'os-sandbox' : harness ? 'octop' : 'unavailable', reason };
+    boundary: container ? 'container' : test ? 'test' : remote ? 'remote' : local ? 'os-sandbox' : harness ? 'octop' : 'unavailable', reason };
 }

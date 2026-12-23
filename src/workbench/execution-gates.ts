@@ -11,6 +11,7 @@ import type { Job } from '../../upstream/autoloop/protocol/job.ts';
 export function claimWhenAnswered(
   hub: Pick<typeof NativeHub, 'db' | 'getView' | 'environment'>, worker: string, claim: string,
   eligible: (run: { lane: string; rule: string }) => boolean = () => true,
+  priority?: (lane: string) => number,
 ): Job | null {
   let job: Job | null = null;
   commitLatest(hub.db, hub.getView().format, latest => {
@@ -21,7 +22,13 @@ export function claimWhenAnswered(
         view.set('runs', String(run.id), null);
     }
     const now = Date.now();
-    const result = decide(view, { type: 'claimNext', args: [worker, claim] }, now, hub.environment);
+    const first = priority && view.select('runs', { state: 'queued' }).some(row => priority(String(row.lane)) > 0)
+      ? view.fork() : undefined;
+    if (first && priority) for (const row of view.select('runs', { state: 'queued' })) {
+      if (priority(String(row.lane)) <= 0) first.set('runs', String(row.id), null);
+    }
+    const preferred = first && decide(first, { type: 'claimNext', args: [worker, claim] }, now, hub.environment);
+    const result = preferred?.value ? preferred : decide(view, { type: 'claimNext', args: [worker, claim] }, now, hub.environment);
     job = result.value as Job | null;
     // Native decide also derives deadlines. Recompute those against the complete
     // queue so a waiting run's offline/retry deadlines are not deleted each poll.

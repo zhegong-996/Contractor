@@ -96,6 +96,7 @@ async function adapterFor(job: Job, claudeProvider?: string): Promise<Adapter> {
       if (!process.env.NODE_TEST_CONTEXT) throw new Error('命令执行端仅用于隔离测试');
       return commandAdapter;
     case 'contractor-isolated': return (await import('./codex.ts')).default;
+    case 'contractor-container': return (await import('../container-worker.ts')).containerAdapter;
     case 'contractor-acp': return (await import('../acp-worker.ts')).acpWorker;
     case 'contractor-octop': return (await import('../octop-adapter.ts')).default;
     case 'cursor':
@@ -109,7 +110,7 @@ async function adapterFor(job: Job, claudeProvider?: string): Promise<Adapter> {
 }
 
 export function workerFactory(home: string, claudeProvider?: string): WorkerFactory {
-  return ({ hub, log = () => {} }) => {
+  return ({ hub, capacity = 1, log = () => {} }) => {
     const directory = path.join(home, 'worker', 'runs');
     const save = (entry: Entry) => persisted(file(entry, 'entry.json'), entry);
     function entries() {
@@ -155,7 +156,9 @@ export function workerFactory(home: string, claudeProvider?: string): WorkerFact
         save(entry);
         const mark = 'contractor-run:' + entry.run + ':' + entry.attempt + ':' + entry.turn;
         const child = spawn('/bin/sh', ['-c', fixedShell, mark, file(entry, 'stdout-1.log'), file(entry, 'stderr-1.log'),
-          file(entry, 'exit-1'), file(entry, 'pid-1'), ...argv], { cwd: turn.cwd, env: environment(contextFile, job.agent.use === 'contractor-remote-claude'), detached: true, stdio: 'ignore' });
+          file(entry, 'exit-1'), file(entry, 'pid-1'), ...argv], { cwd: turn.cwd, env: job.agent.use === 'contractor-container'
+            ? { PATH: process.env.PATH, HOME: process.env.HOME, DOCKER_CONTEXT: process.env.DOCKER_CONTEXT }
+            : environment(contextFile, job.agent.use === 'contractor-remote-claude'), detached: true, stdio: 'ignore' });
         child.on('error', () => {
           if (!entry.pid) { entry.turn = 0; entry.result = { outcome: 'failed', error: '执行进程启动失败' }; save(entry); }
         });
@@ -219,6 +222,10 @@ export function workerFactory(home: string, claudeProvider?: string): WorkerFact
         // The cancellation branch may have interrupted stdout. Wait for the tree to stop before freezing the receipt.
         if (!workerStopped(entry.run, entry.attempt, entry.token, home, result)) return;
       }
+      if (entry.job.agent.use === 'contractor-container') {
+        const { containerStopped } = await import('../container-worker.ts');
+        if (!await containerStopped(entry.job, !!entry.stopReason || result.outcome === 'failed')) return;
+      }
       entry.result = result;
       save(entry);
     }
@@ -260,10 +267,10 @@ export function workerFactory(home: string, claudeProvider?: string): WorkerFact
         }
         const current = entries();
         try {
-          const reply = await hub.work({ claim: openClaim(), running: current.map(entry => entry.run), wait: 0, capacity: !current.length });
+          const reply = await hub.work({ claim: openClaim(), running: current.map(entry => entry.run), wait: 0, capacity: current.length < capacity });
           for (const entry of current.filter(entry => reply.cancel?.includes(entry.run))) await inspect(entry, true);
           if (reply.job) {
-            if (current.length) throw new Error('执行端容量不足');
+            if (current.length >= capacity || current.some(item => item.run === reply.job!.run)) throw new Error('执行端容量不足');
             await launch(reply.job);
             unlinkSync(requestFile);
           }

@@ -253,7 +253,7 @@ export function ProjectRoutingPanel({ project }: { project: string }) {
     {team && <EngineeringTeamForm project={project} base={team} close={() => setTeam(undefined)} />}
     {rows('responsibilities', view.responsibilities.map(row => [duty(row.function), row.member]))}
     {rows('dispatch', view.dispatch.map(row => [duty(row.function), row.topic ? view.topics.find(topic => topic.id === row.topic)?.title ?? row.topic : '项目默认',
-      name(row.agent), row.decider ? '决定人 ' + row.decider : '按项目规则选择决定人']))}
+      name(row.agent), ...(row.alternates?.length ? ['按负载分配 · ' + row.alternates.map(name).join('、')] : []), row.decider ? '决定人 ' + row.decider : '按项目规则选择决定人']))}
     {rows('modelRoutes', view.modelRoutes.map(row => [purposeNames[row.purpose], name(row.agent), row.models.join(' → ')]))}
     <ProjectDeviceRouting project={project} />
     {editor && <RoutingDialog endpoint={path} editor={editor} close={() => setEditor(undefined)} />}
@@ -369,12 +369,12 @@ function RoutingDialog({ endpoint, editor, close }: { endpoint: string; editor: 
     };
     if (section === 'responsibilities') apply(update.responsibilities, values && { member: String(values.get('member')), function: role });
     if (section === 'dispatch') apply(update.dispatch, values && { topic: String(values.get('topic') || '') || undefined,
-      function: role, agent, decider: String(values.get('decider') || '') || undefined });
+      function: role, agent, ...(values.has('alternate') && { alternates: values.getAll('alternate').map(String) }), decider: String(values.get('decider') || '') || undefined });
     if (section === 'modelRoutes') apply(update.modelRoutes, values && { purpose, agent, models: models.filter(Boolean) });
     if (await run(() => api(endpoint, update), '项目配置已更新')) close();
   }
   const member = prior && 'member' in prior ? prior.member : undefined;
-  const rule = prior && 'topic' in prior ? prior : undefined;
+  const rule = section === 'dispatch' && index !== undefined ? base.dispatch[index] : undefined;
   return <Modal title={sections[section]} close={close}><form className="form" onSubmit={event => {
     event.preventDefault(); void save(new FormData(event.currentTarget));
   }}>
@@ -386,6 +386,11 @@ function RoutingDialog({ endpoint, editor, close }: { endpoint: string; editor: 
       <Field label="适用主题"><select name="topic" aria-label="适用主题" defaultValue={rule?.topic ?? ''}><option value="">项目默认</option>
         {base.topics.map(row => <option key={row.id} value={row.id}>{row.title}</option>)}</select></Field>
       <Field label="牵头 Agent"><select aria-label="牵头 Agent" required value={agent} onChange={event => setAgent(event.target.value)}>{agentOptions(base.agents.filter(row => row.function === role))}</select></Field>
+      {!!agent && base.agents.some(a => a.function === role && a.id !== agent) &&
+        <Field label="共同接单" hint="自动派工时，按能力和待处理量选择。同等负载优先牵头 Agent。">
+          <div className="form" key={role + agent}>{base.agents.filter(a => a.function === role && a.id !== agent).map(a =>
+            <label key={a.id}><input type="checkbox" name="alternate" value={a.id} defaultChecked={rule?.alternates?.includes(a.id)} /> {a.title} · {a.owner}</label>)}</div>
+        </Field>}
       <Field label="执行决定人"><select name="decider" aria-label="执行决定人" defaultValue={prior && 'decider' in prior ? prior.decider ?? '' : ''}>
         <option value="">按项目规则</option>{memberOptions}</select></Field>
     </>}

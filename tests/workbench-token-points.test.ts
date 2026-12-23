@@ -135,3 +135,37 @@ test('超预留如实扣账，各池和换端共享项目上限，重复回执�
     assert.equal(points.admit([project, kinds[1]], quote, true), undefined, '只由有权限的预算配置补额后恢复');
   } finally { db.close(); }
 });
+
+test('成员跨项目共用硬上限，记账冻结折算率，暂停独立于积分开关', () => {
+  const db = new DatabaseSync(':memory:');
+  try {
+    const calls = new AgentBudgets(db), points = new TokenPoints(db);
+    const member = { kind: 'member', subject: 'requester' } as const;
+    const rates = [{ provider: 'test', model: 'm', multiplier: 1, reserveTokens: 1000,
+      exchange: { from: 'USD', to: 'CNY', rate: 7 } }];
+    points.setPolicy({ tokensPerPoint: 1000, rates });
+    points.setLimit({ ...member, limit: 1, period: 'day' });
+    const quote = points.quote('test', 'm')!;
+    const charge = { kind: 'execution', subject: 'store', project: 'store', run: 1, attempt: 1,
+      agent: 'worker', requester: 'requester', owner: 'engineer' } as const;
+    assert.ok(calls.reserve(charge));
+    points.reserve(1, 1, quote);
+    assert.equal(calls.reserve({ ...charge, requester: 'other' }), false);
+    assert.match(points.admit([{ kind: 'project', subject: 'other' }, member], quote, true)!, /成员总积分/);
+    assert.equal(points.admit([{ ...member, subject: 'engineer' }], quote, true), undefined);
+    rates[0]!.exchange.rate = 8;
+    points.setPolicy({ tokensPerPoint: 1000, rates });
+    const usage = { input: 200, output: 100, cost: 0.25 };
+    calls.settle(1, 1, 'done', usage);
+    points.settle(1, 1, 'codex', usage);
+    points.settle(1, 1, 'codex', usage);
+    assert.deepEqual(points.receipts('store')[0]?.converted, { currency: 'CNY', amount: 1.75, original: 0.25 });
+    assert.equal(points.view(member).remaining, 0.7);
+    points.setPolicy({ enabled: false, tokensPerPoint: 1000, rates: [] });
+    assert.ok(points.changeControl(true, 0));
+    assert.equal(points.changeControl(false, 0), false);
+    assert.match(points.admit([])!, /暂停/);
+    assert.ok(points.changeControl(false, 1));
+    assert.equal(points.admit([]), undefined);
+  } finally { db.close(); }
+});

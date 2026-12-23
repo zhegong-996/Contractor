@@ -89,7 +89,7 @@ function Structure({ workspace, project, openTask }: PageProps) {
       {project.topics.length ? project.topics.map(topic => <div className="topic-row" key={topic.id} data-child={!!topic.parent}>
         <MessageSquare size={16} /><a href={routeFor(project.id, 'chat', topic.id)}><strong>{topic.title}</strong></a>{topic.parent && <small>{topicName(project, topic.parent)}</small>}
         <a className="text-button" href={projectWorkRoute(project.id, topic.id)}>查看工单<ArrowRight size={14} /></a>
-        {project.mayStart && <Button size="sm" variant="ghost" onClick={() => openTask({ topic: topic.id })}>发起</Button>}
+        {project.mayDispatch && <Button size="sm" variant="ghost" onClick={() => openTask({ topic: topic.id })}>发起</Button>}
         {project.maintain && <Button size="sm" variant="ghost" onClick={() => setContactTopic(topic.id)}>配置咨询</Button>}
       </div>) : <p className="muted-text">暂无主题。</p>}
     </Section>

@@ -90,7 +90,7 @@ function AgentDetail({ agent, project, workspace, route, openTask }: PageProps &
         <Pill tone={agent.active ? 'green' : 'neutral'}>{agent.active ? '在岗' : '未启用'}</Pill>
         <span>{agent.kind === 'personal' ? '成员执行 Agent' : '专项 Agent'}</span><span>所有者 {agent.owner}</span>
       </div></div>
-      {project.mayStart && agent.active && <Button size="sm" className="object-action" onClick={() => openTask({ agent: agent.id, personal: mine })}>
+      {project.mayDispatch && agent.active && <Button size="sm" className="object-action" onClick={() => openTask({ agent: agent.id, personal: mine })}>
         <Play />{mine ? '发起只读代办' : '发起委托'}</Button>}
     </header>
     <PageTabs label="Agent 详情" items={agentTabs} value={active} onChange={tab => go(project.id, 'agents', agent.id, tab)}>

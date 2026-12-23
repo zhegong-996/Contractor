@@ -74,7 +74,7 @@ export function RunnerConnectInstructions({ url, legacy = false }: { url: string
 
 export function LocalWorkerPair({ workspace, project, close }: { workspace: Overview; project?: string; close: () => void }) {
   const agents = workspace.agents.filter(agent => agent.owner === workspace.actor && agent.active && agent.executionCapabilities.local);
-  const projects = workspace.projects.filter(row => row.mayStart && agents.some(agent => agent.projects.includes(row.id)));
+  const projects = workspace.projects.filter(row => row.mayDispatch && agents.some(agent => agent.projects.includes(row.id)));
   const [selected, setSelected] = useState(project ?? projects[0]?.id ?? '');
   const options = agents.filter(agent => agent.projects.includes(selected));
   const [issued, setIssued] = useState<{ code: string; expires: number; port: number }>();

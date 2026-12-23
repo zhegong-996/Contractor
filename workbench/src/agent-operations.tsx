@@ -115,6 +115,7 @@ export function PointsPane({ project }: { project: string }) {
           <span>#{row.run} · 尝试 {row.attempt}</span><strong>{row.model}</strong><span>{row.multiplier}×</span>
           <span>{row.tokens === null ? 'Token 待回报' : row.tokens.toLocaleString() + ' Token'}</span>
           <span>{row.charged === null ? '积分待结算' : row.charged + ' 分'}</span>
+          {row.converted && <span>{row.converted.original} {row.exchange?.from} ≈ {row.converted.amount} {row.converted.currency}</span>}
           {!!row.overReservation && <Pill tone="amber">超预留 {row.overReservation} 分</Pill>}
         </div>)}
     </Section>

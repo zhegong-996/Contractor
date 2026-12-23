@@ -32,7 +32,7 @@ export function ChatPage(props: PageProps) {
           <Button size="sm" variant="ghost" className="context-toggle" aria-expanded={showDetails} aria-controls="chat-context"
             aria-label={showDetails ? '收起上下文' : '查看上下文'} title={showDetails ? '收起上下文' : '查看上下文'}
             onClick={() => setDetails(!showDetails)}><PanelRight /><span>上下文</span></Button>
-          {project.mayStart && <Button size="sm" onClick={() => openTask({ topic: selected?.id })}><Plus />新建工单</Button>}
+          {project.mayDispatch && <Button size="sm" onClick={() => openTask({ topic: selected?.id })}><Plus />新建工单</Button>}
         </div>
       </header>
       {route.item && !selected ? <Empty title="这个主题当前不可见" /> : <div className="chat-content" data-context={showDetails || undefined}>

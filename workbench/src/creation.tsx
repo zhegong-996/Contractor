@@ -99,7 +99,7 @@ export function Composer({ project, workspace, route, preset, close }: PageProps
         agent: draft.agent.startsWith('function:') ? undefined : draft.agent || 'auto',
         function: draft.agent.startsWith('function:') ? draft.agent.slice('function:'.length) : undefined,
         topic: draft.topic || undefined, target: draft.target || undefined, material: draft.material, resources: draft.resources,
-        priority: draft.priority, parent, goal: draft.goal || undefined, measure, reusedLesson: preset.lesson?.id,
+        priority: project.maySetPriority ? draft.priority : 'normal', parent, goal: draft.goal || undefined, measure, reusedLesson: preset.lesson?.id,
         personal: preset.personal, recall: draft.recall, device: draft.device || undefined,
         productCases: draft.productCases, reuseAcceptance: draft.reuseAcceptance,
       });
@@ -187,9 +187,9 @@ export function Composer({ project, workspace, route, preset, close }: PageProps
       </details>}
       <details className="form-disclosure" open={preset.lesson ? true : undefined}>
         <summary>优先级与观测</summary>
-        <Field label="优先级"><select value={draft.priority} onChange={e => change('priority', e.target.value as Draft['priority'])}>
+        {project.maySetPriority && <Field label="优先级"><select value={draft.priority} onChange={e => change('priority', e.target.value as Draft['priority'])}>
           <option value="normal">普通</option><option value="urgent">紧急</option>
-        </select></Field>
+        </select></Field>}
         <div className="form-grid">
           <Field label="观测指标"><Input maxLength={100} value={draft.metric} onChange={e => change('metric', e.target.value)} /></Field>
           <Field label="单位"><Input maxLength={100} value={draft.unit} onChange={e => change('unit', e.target.value)} /></Field>

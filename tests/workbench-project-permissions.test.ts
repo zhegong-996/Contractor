@@ -143,6 +143,19 @@ test('门店推荐理由 HTTP 权限、交接、项目撤权和账本范围在�
   }
 
   await launch();
+  const rulesRoute = 'project/store/actions';
+  const restrictions = { revision: 0, restricted: ['dispatch', 'priority', 'publish', 'link'] };
+  await request('retail', rulesRoute, 403, restrictions);
+  await request('admin', rulesRoute, 404);
+  await request('product', rulesRoute, 400, { ...restrictions, restricted: ['grant-all'] });
+  await request('product', rulesRoute, 200, restrictions);
+  await request('product', rulesRoute, 409, { revision: 0, restricted: [] });
+  await request('retail', 'ticket', 403, { ...mandate('门店推荐理由'), agent: 'discuss' });
+  await request('product', rulesRoute, 200, { revision: 1, restricted: ['priority'] });
+  await request('retail', 'ticket', 403, { ...mandate('门店推荐理由'), agent: 'discuss', priority: 'urgent' });
+  await request('product', rulesRoute, 200, { revision: 2, restricted: [] });
+  await request('retail', 'project/store/source-events', 403);
+  await request('product', 'project/store/source-events', 200);
   type Service = Awaited<ReturnType<Collaboration['modelServices']>>[number];
   type Routing = ReturnType<Collaboration['projectRouting']>;
   const available = await request<Service[]>('admin', 'admin/model-services', 200);

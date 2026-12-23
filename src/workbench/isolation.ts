@@ -25,7 +25,7 @@ const privateFile = async (file: string, value: unknown) => {
 };
 export type Isolation = {
   scope: string; owner: string; agent: string; provider: string; model: string; credentialVersion: string;
-  boundary: 'os-sandbox' | 'remote' | 'test' | 'octop'; executableVersion?: string;
+  boundary: 'os-sandbox' | 'remote' | 'test' | 'octop' | 'container'; executableVersion?: string;
 };
 type Launch = {
   isolation: Isolation; executable: string; workspace: string; home: string; input: string; temp: string;
@@ -163,6 +163,10 @@ async function loadCodexCatalog(executable: string, auth: Buffer, domains: strin
 export async function isolateJob(agent: RunnerAgent, job: Job, authority: unknown, previous?: Isolation,
   code?: { canonical: string; paths: string[] } | { bundle: CodeBundle; paths: string[] }): Promise<{ job: Job; isolation: Isolation }> {
   if (!agent.execution) throw new Error('请配置本轮模型、成员凭据和隔离执行方式');
+  if (agent.execution.kind === 'container') {
+    if (code) throw new Error('离线容器不能获得仓库写入权');
+    return (await import('./container-worker.ts')).prepareContainer(agent, job, authority);
+  }
   if (agent.execution.kind === 'test') {
     if (!process.env.NODE_TEST_CONTEXT) throw new Error('测试执行器只能在 Node 测试进程中使用');
     return { job, isolation: { scope: hash(JSON.stringify(authority)), owner: agent.owner, agent: agent.id,

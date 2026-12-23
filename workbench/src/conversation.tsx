@@ -51,7 +51,7 @@ export function Conversation({ project, workspace, openTask, ticket, topic, rout
   const [agent, setAgent] = useState('');
   const [mention, setMention] = useState<{ open: boolean; query: string; index: number }>({ open: false, query: '', index: 0 });
   const { run, busy, scrollPositions } = useActions();
-  const agents: Agent[] = workspace.agents.filter(item => item.active && item.projects.includes(project.id));
+  const agents: Agent[] = !project.mayDispatch ? [] : workspace.agents.filter(item => item.active && item.projects.includes(project.id));
   const registered = project.topics.find(item => item.id === topic)?.consultants ?? [];
   const consultants = ticket ? [] : agents.filter(item => registered.includes(item.id));
   const selected = selectedRosterIds(draft.consultants ?? [], consultants);
@@ -138,7 +138,7 @@ export function Conversation({ project, workspace, openTask, ticket, topic, rout
     const text = draft.text.trim();
     const feishu = publish === 'feishu';
     if (!text || busy || needsDevice || (feishu && !publishable) || (publish && !feishu && !destinations.some(row => row.id === publish))) return;
-    if (!consultants.length && agent) { openTask({ topic, parent: ticket?.id, agent, device: placements[0]?.device || undefined, request: text }); return; }
+    if (project.mayDispatch && !consultants.length && agent) { openTask({ topic, parent: ticket?.id, agent, device: placements[0]?.device || undefined, request: text }); return; }
     const devices = placements.flatMap(({ participant, device }) => device ? [{ agent: participant.id, device }] : []);
     tail.current = { key: scrollKey, follow: true };
     setMention({ open: false, query: '', index: 0 });

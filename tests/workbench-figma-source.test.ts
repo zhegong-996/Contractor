@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import assert from 'node:assert/strict';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
@@ -107,6 +108,10 @@ test('Figma 新版只生成候选，源站拒绝后隐藏正文、派生知识�
       skill: '核对推荐理由', capability: '按已授权口径核对', engine: 'command', command: [process.execPath, fixture],
       execution: { kind: 'test', provider: 'fixture' }, model: 'fixture', active: true }],
   });
+  config.projects[0]!.sourceHooks = { figma: 'TEST_FIG', acl: 'TEST_ACL' };
+  const passcode = process.env.CONTRACTOR_HOOK_TEST_FIG = randomUUID();
+  const token = process.env.CONTRACTOR_HOOK_TEST_ACL = randomUUID();
+  t.after(() => { delete process.env.CONTRACTOR_HOOK_TEST_FIG; delete process.env.CONTRACTOR_HOOK_TEST_ACL; });
   const work = await openCollaboration(config, auth);
   t.after(async () => {
     await work.close();
@@ -138,7 +143,19 @@ test('Figma 新版只生成候选，源站拒绝后隐藏正文、派生知识�
   await work.publish('product', derivedId, derived.revision);
 
   version = '101';
-  await work.refreshFigma();
+  const hook = { event_type: 'FILE_VERSION_UPDATE', file_key: 'BranchKey', timestamp: new Date().toISOString(),
+    webhook_id: 'test', version_id: '101', passcode, body: 'untrusted-content' };
+  await assert.rejects(work.receiveSourceHook('store', 'figma', { ...hook, passcode: token }), { status: 403 });
+  config.projects[0]!.observeSources = ['figma'];
+  const previousReads = nodeRequests;
+  await work.receiveSourceHook('store', 'figma', { ...hook, webhook_id: 'observed' });
+  assert.equal(nodeRequests, previousReads);
+  assert.equal(work.sourceLog('product', 'store').entries[0]!.decision, 'would_attach');
+  config.projects[0]!.observeSources = [];
+  await work.receiveSourceHook('store', 'figma', hook);
+  await work.receiveSourceHook('store', 'figma', hook);
+  assert.equal(nodeRequests, previousReads + 1);
+  assert.ok(!JSON.stringify(work.sourceLog('product', 'store')).includes(passcode));
   const next = status().candidate!;
   assert.notEqual(next, first.id);
   assert.ok(work.browse('design', 'store', '试点口径-100').some(item => item.id === first.id));
@@ -224,4 +241,13 @@ test('Figma 新版只生成候选，源站拒绝后隐藏正文、派生知识�
   assert.equal(snapshot.materials?.[0]?.sourceRevision, '101');
   assert.doesNotMatch(JSON.stringify(snapshot.contents), /task\.previous-output/);
   assert.equal(ticketGrant(freshGrant.id).state, 'granted');
+  const deny = { sequence: 5, resource: ref, allowed: false };
+  await assert.rejects(work.receiveSourceHook('store', 'acl', deny, passcode), { status: 403 });
+  assert.deepEqual(await work.receiveSourceHook('store', 'acl', deny, token), { changed: true });
+  assert.deepEqual(await work.receiveSourceHook('store', 'acl', { ...deny, sequence: 4, allowed: true }, token), { changed: false });
+  await assert.rejects(work.receiveSourceHook('store', 'acl', { ...deny, allowed: true }, token), { status: 409 });
+  assert.equal(work.executionSnapshot('design', reopened, recovered.run).readable, false);
+  assert.equal(work.detail('design', reopened).result, undefined);
+  await work.receiveSourceHook('store', 'acl', { ...deny, sequence: 6, allowed: true }, token);
+  assert.equal(work.executionSnapshot('design', reopened, recovered.run).readable, false);
 });

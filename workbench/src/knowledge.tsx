@@ -205,7 +205,7 @@ function KnowledgeDetail({ entry, project, workspace, openTask, route }: PagePro
       </a>}
       {full?.state === 'published' && <MemoryUseHistory project={project.id} id={entry.id} />}
       <div className="actions">
-        {(active || !full && entry.state === 'published') && project.mayStart && <Button onClick={() => openTask(full?.learning && full.ticket
+        {(active || !full && entry.state === 'published') && project.mayDispatch && <Button onClick={() => openTask(full?.learning && full.ticket
           ? { lesson: { id: entry.id, title: entry.title, ticket: full.ticket, metric: full.learning.metric, unit: full.learning.unit, baseline: full.learning.baseline } }
           : { material: [entry.id] })}>{full?.learning ? '复用经验' : '用于新工单'}<ArrowRight /></Button>}
         {full?.canReview && <Button variant="outline" disabled={busy} onClick={() => show('review')}><PencilLine />核对内容</Button>}

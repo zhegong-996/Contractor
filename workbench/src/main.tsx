@@ -320,7 +320,7 @@ function Workspace({ retrySession }: { retrySession?: () => void }) {
           ...(route.view === 'project' ? [] : [{ title: titles[route.view] }]),
         ]} />
         <WorkspaceSearch workspace={workspace} />
-        {project.mayStart && !route.personalChat && !(chat && (route.item || route.tab === 'project')) && !(route.view === 'work' && !route.item) &&
+        {project.mayDispatch && !route.personalChat && !(chat && (route.item || route.tab === 'project')) && !(route.view === 'work' && !route.item) &&
           <Button size="sm" type="button" className="create-button" onClick={() => props.openTask()}><Plus />发起协作</Button>}
       </Layout.Header>
       {reconnect}

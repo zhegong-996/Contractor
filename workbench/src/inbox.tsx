@@ -145,12 +145,14 @@ function DecisionModal({ workspace, decision, close }: PageProps & { decision: D
   const repository = repositories.find(ref => ref.ref === draft.repository);
   const [linkedProject, setLinkedProject] = useState<string>();
   const [hint, setHint] = useState<{ agent: string | null; summary: string }>();
-  const agents = workspace.agents.filter(a => a.active && a.projects.includes(target.id)
+  const duty = decision.request && 'function' in decision.request ? decision.request.function : undefined;
+  const agents = workspace.agents.filter(a => a.active && a.projects.includes(target.id) && (!duty || a.function === duty)
     && (!repository || repository.eligibleAgents.includes(a.id)));
   const materials = useData<Knowledge[]>(channel && draft.action === 'create' ? 'knowledge/' + target.id : '');
   const { run, busy } = useActions();
   return <Modal title={decision.title} close={close}><form className="form" onSubmit={async e => {
     e.preventDefault();
+    if (decision.waiting.length && draft.action === 'create') return;
     const data = draft.action === 'link' ? { action: 'link', ticket: draft.ticket }
       : draft.action === 'create' ? { action: 'create', agent: draft.agent || undefined,
         ...(channel ? { topic: draft.topic || undefined, material: draft.material, separate: draft.separate,
@@ -168,7 +170,9 @@ function DecisionModal({ workspace, decision, close }: PageProps & { decision: D
       {decision.request?.text && <Markdown text={decision.request.text} />}
       {decision.detail && <p className="muted-text">{decision.detail}</p>}
     </div>
-    {!channel && decision.kind === 'intake' && decision.request && project.maintain && workspace.assistantEnabled
+    {!!decision.waiting.length && decision.ticket && <Button variant="outline" type="button"
+      onClick={() => { close(); go(project.id, 'work', decision.ticket); }}>查看主单与前置进度</Button>}
+    {!decision.waiting.length && !channel && decision.kind === 'intake' && decision.request && project.maintain && workspace.assistantEnabled
       && <div className="detail-stack">
         <div className="actions"><Button type="button" variant="outline" size="sm" disabled={busy} onClick={async () => {
           const result = await run(() => api<{ value: NonNullable<typeof hint> }>('intake/' + decision.subject + '/draft', {}));
@@ -202,7 +206,7 @@ function DecisionModal({ workspace, decision, close }: PageProps & { decision: D
       {draft.repository && !repository && <option value={draft.repository} disabled>原交付仓库已不可用</option>}
       {repositories.map(ref => <option key={ref.ref} value={ref.ref}>{ref.label} · {ref.externalId}</option>)}
     </select></Field>}
-    {draft.action === 'create' && <Field label="执行 Agent"><select required={!channel || !!repository} value={draft.agent}
+    {!decision.waiting.length && draft.action === 'create' && <Field label="执行 Agent"><select required={!channel || !!repository} value={draft.agent}
       onChange={e => set({ ...draft, agent: e.target.value })}><AgentOptions agents={agents}
         allLabel={repository ? '选择有交付资格的 Agent' : channel ? '沿用请求或项目配置' : '选择 Agent'} /></select></Field>}
     {channel && ['topic', 'create'].includes(draft.action) && <Field label="主题"><select value={draft.topic} required={draft.action === 'topic'}
@@ -214,7 +218,7 @@ function DecisionModal({ workspace, decision, close }: PageProps & { decision: D
         <span>这条消息需要单独开单</span>
       </label>}
     </details>}
-    <div className="form-actions"><Button type="submit" disabled={busy}>确认</Button></div>
+    <div className="form-actions"><Button type="submit" disabled={busy || !!decision.waiting.length && draft.action === 'create'}>确认</Button></div>
   </form></Modal>;
 }
 

@@ -21,7 +21,8 @@ export const modelId = z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,99}$/);
 const modelNames = z.array(modelId).min(1).max(12).refine(models => new Set(models).size === models.length);
 export const modelRoute = z.object({ purpose: z.enum(['summary', 'personal', 'execution']), agent: id,
   models: modelNames.refine(models => models.length <= 4) }).strict();
-export const dispatchRule = z.object({ topic: id.optional(), function: id, agent: id, decider: member.optional() }).strict();
+export const dispatchRule = z.object({ topic: id.optional(), function: id, agent: id, decider: member.optional(),
+  alternates: z.array(id).max(12).refine(ids => ids.length === new Set(ids).size).optional() }).strict();
 export const projectResponsibility = z.object({ member, function: id }).strict();
 export type ModelPurpose = z.infer<typeof modelRoute>['purpose'];
 export type FeishuHistoryReader = z.infer<typeof feishuHistoryReader>;
@@ -58,12 +59,17 @@ export const routineSchema = z.object({
   ]),
 }).strict();
 const project = z.object({
+  observeSources: z.array(z.enum(['feishu', 'github', 'octop', 'figma', 'feishu-doc'])).max(5).optional(),
+  sourceHooks: z.object({
+    figma: z.string().regex(/^[A-Z][A-Z0-9_]{1,63}$/).optional(),
+    acl: z.string().regex(/^[A-Z][A-Z0-9_]{1,63}$/).optional(),
+  }).strict().optional(),
   id, title, parent: id.optional(), members: z.array(member).min(1),
   maintainers: z.array(member).min(1),
   relatedProjects: z.array(id).default([]),
   decisionOwner: member.optional(),
   delegations: z.array(z.object({ from: id, to: id, repository: z.string().regex(githubRepository).optional(),
-    maxChildren: z.number().int().min(1).max(8).default(3), maxDepth: z.number().int().min(1).max(3).default(2),
+    after: z.array(id).min(1).max(7).optional(), maxChildren: z.number().int().min(1).max(8).default(3), maxDepth: z.number().int().min(1).max(3).default(2),
     scope: z.object({ title, request: z.string().trim().min(1).max(3000),
       allowRestricted: z.literal(true).optional(),
       material: z.array(z.string().regex(/^[a-z0-9-]{1,80}$/)).max(8)
@@ -110,6 +116,7 @@ export const orgSettings = z.object({
 export type OrgSettings = z.infer<typeof orgSettings>;
 export const settingsSchema = z.object({
   port: z.number().int().min(1024).max(65535).default(4280),
+  localConcurrency: z.number().int().min(1).max(8).optional(),
   executionRuntime: z.enum(['autoloop', 'contractor']).default('autoloop'),
   remoteRunnerPort: z.number().int().min(1024).max(65535).optional(),
   runnerConnectUrl: runnerEndpoint.optional(),
@@ -124,6 +131,7 @@ export const settingsSchema = z.object({
   plugins: z.object({ memory: z.enum(memoryProviderIds).optional() }).strict().optional(),
   feishu: z.object({ profile: z.string(), appId: z.string(), botId: z.string(), decisionCards: z.boolean().optional(),
     separateIngress: z.boolean().optional(),
+    peerBotIds: z.array(z.string().min(1).max(128)).max(100).optional(),
     allowedGroups: z.array(z.string().regex(/^oc_[a-zA-Z0-9_-]+$/)).max(100).optional() }).strict().optional(),
   crossChannel: z.object({
     githubPollSeconds: z.number().int().min(15).max(300).default(30),
@@ -143,6 +151,8 @@ export const settingsSchema = z.object({
   for (const entries of [value.projects, value.functions, value.agents]) {
     if (new Set(entries.map(x => x.id)).size !== entries.length) flag('项目、职能或 Agent 标识重复');
   }
+  const hooks = value.projects.flatMap(row => Object.values(row.sourceHooks ?? {}).filter(Boolean));
+  if (new Set(hooks).size !== hooks.length) flag('来源回调必须按项目和用途使用独立凭据');
   const projectById = new Map(value.projects.map(x => [x.id, x]));
   const itemAgents = (p: z.infer<typeof project>, topic: string) => p.consultations?.find(item => item.topic === topic)?.agents ?? [];
   const connectors = value.octop?.channels ?? [];
@@ -162,6 +172,21 @@ export const settingsSchema = z.object({
       || p.relatedProjects.some(related => related === p.id || !projectById.has(related))) flag('关联项目必须存在且不能重复或关联自身');
     const delegated = new Set<string>();
     for (const rule of p.delegations) {
+      if (rule.after) {
+        const graph = p.delegations.filter(node => node.from === rule.from && node.scope);
+        if (graph.some(node => node.maxChildren < graph.length)) flag('必需职责数超过子任务上限');
+        const seen = new Set<string>();
+        const visit = (duty: string, stack: string[]): boolean => {
+          if (stack.includes(duty)) return false;
+          if (seen.has(duty)) return true;
+          const node = p.delegations.find(r => r.from === rule.from && r.to === duty);
+          if (!node?.scope || node.after && !node.after.every(dep => visit(dep, [...stack, duty]))) return false;
+          seen.add(duty);
+          return true;
+        };
+        if (!visit(rule.to, []) || new Set(rule.after).size !== rule.after.length)
+          flag('子任务依赖必须指向同一牵头 Agent 下的必需职责，不能重复或成环');
+      }
       const key = rule.from + '/' + rule.to;
       if (delegated.has(key)) flag('Agent 转委托规则不能重复');
       delegated.add(key);
@@ -190,6 +215,9 @@ export const settingsSchema = z.object({
       if (duties.has(key)) flag('同一项目主题下的同一职责只能配置一位牵头 Agent');
       duties.add(key);
       if (duty.topic && !p.topics.some(topic => topic.id === duty.topic)) flag('派工主题必须属于当前项目');
+      if (duty.alternates?.some(id => id === duty.agent || !value.agents.some(a =>
+        a.id === id && a.function === duty.function && a.projects.includes(p.id) && p.members.includes(a.owner))))
+        flag('候选 Agent 须属于当前项目和职责，且不能与牵头人重复');
       if (duty.decider && !p.members.includes(duty.decider)) flag('执行决策人必须是项目成员');
       if (!value.agents.some(agent => agent.id === duty.agent && agent.function === duty.function && agent.projects.includes(p.id)))
         flag('派工规则必须引用当前项目内承担该职责的 Agent');
@@ -307,7 +335,12 @@ export const settingsSchema = z.object({
       flag('Agent 标识与群整理执行端冲突');
     if (!value.functions.some(x => x.id === service.function)) flag('Agent 的职能不存在');
     if (service.projects.some(p => !projectById.get(p)?.members.includes(service.owner))) flag('Agent 所有者必须是对应项目成员');
-    if ((['command', 'cursor'].includes(service.engine)) !== Boolean(service.command)) flag('通用命令与 Cursor 需要配置命令参数');
+    const container = service.execution?.kind === 'container';
+    if (container && (value.executionRuntime !== 'contractor' || service.engine !== 'command' || service.command
+      || !service.model?.trim() || service.execution?.provider !== 'offline' || !service.execution.image || service.execution.credential || service.execution.domains.length))
+      flag('离线容器需要 Contractor、offline 供应商、固定镜像摘要和只读 command 标识，不能配置宿主命令、凭据或联网域');
+    if (!container && service.execution?.image) flag('仅容器执行支持镜像配置');
+    if (!container && (['command', 'cursor'].includes(service.engine)) !== Boolean(service.command)) flag('通用命令与 Cursor 需要配置命令参数');
     if (service.engine === 'cursor' && service.command?.length !== 1) flag('Cursor 配置只接受可执行文件路径');
     if (service.command && !path.isAbsolute(service.command[0]!)) flag('通用命令必须使用可执行文件绝对路径');
     if (service.execution?.kind === 'remote' && !remoteEngine(service)) flag('远程执行须明确配置支持的引擎、模型和凭据方式');

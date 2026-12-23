@@ -24,6 +24,7 @@ export type GitHubInput = { repository: Repository; trigger: Trigger; sender: Pl
 const pullRevision = z.object({
   id: z.number().int().positive(), number: z.number().int().positive(),
   html_url: z.string(), updated_at: z.iso.datetime(),
+  head: z.object({ sha: z.string().regex(/^[a-f0-9]{40}$/) }).optional(),
 });
 const openingNode = z.object({
   __typename: z.enum(['Issue', 'PullRequest']), number: z.number(), body: z.string(),
@@ -113,7 +114,9 @@ export function githubPullChange(repository: Repository, value: unknown, since: 
   const item = pullRevision.parse(value);
   if (Date.parse(item.updated_at) < Date.parse(since)) return;
   const origin = reference(repository, item.number, true);
-  return evidenceInput(repository, origin, item, 'pull');
+  const input = evidenceInput(repository, origin, item, 'pull');
+  input.trigger.meta = { repository: repository.name, pullHead: item.head?.sha };
+  return input;
 }
 
 async function githubRepository(name: string) {

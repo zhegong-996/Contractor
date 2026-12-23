@@ -217,7 +217,7 @@ export function projectDirectory(store: SuperAgentStore, loaded: ReturnType<type
     const available = auth.listAccounts().filter(row => !row.disabled && !project.members.includes(row.username))
       .map(row => ({ name: row.username, displayName: memberProfile(row).displayName, platformReadOnly: !rbacEnforce('user:' + row.username, 'task-control') }));
     const changes = store.db.prepare(`SELECT at,kind,value FROM workbench_audit WHERE ticket=?
-      AND kind IN ('project.member-added','project.member-removed','project.member-role-changed','project.maintainer-transferred','knowledge.access-policy-changed','project.routing-changed')
+      AND kind IN ('project.member-added','project.member-removed','project.member-role-changed','project.maintainer-transferred','knowledge.access-policy-changed','project.routing-changed','project.actions','project.source-mode')
       ORDER BY id DESC LIMIT 30`).all(id).map(row => {
       const { actor, member, role, to, hours } = JSON.parse(String(row.value)) as { actor: string; member?: string; role?: string; to?: string; hours?: number };
       return { at: String(row.at), kind: String(row.kind), actor, member, role, to, hours };

@@ -26,7 +26,7 @@ export interface ExecutionHub {
   nextSchedule(rule: string): string | undefined;
   heartbeat(name: string, ids: number[]): void;
   cancels(name: string): number[];
-  claimNext(name: string, claim: string, eligible?: (run: { lane: string; rule: string }) => boolean): Job | null;
+  claimNext(name: string, claim: string, eligible?: (run: { lane: string; rule: string }) => boolean, priority?: (lane: string) => number): Job | null;
   cancel(run: number): void;
   started(id: number, token: string, value: Started): unknown;
   finish(id: number, token: string, result: Result): { rejected: Rejected[] };

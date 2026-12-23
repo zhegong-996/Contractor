@@ -2,7 +2,7 @@ import { z } from 'zod';
 import { FeishuSources, withFeishuReads } from '../feishu-sources.ts';
 import { feishuChatLink, feishuHistory, feishuTrigger, feishuTriggerId, type NativeTrigger } from '../upstream.ts';
 import type { Trigger } from '../../upstream/superagent/src/core/index.ts';
-import { channelCommand, feishuCommandText, feishuConsultation, type ChannelRef, type PlatformActor } from './channel-links.ts';
+import { yieldsToPeer, answerHint, channelCommand, feishuCommandText, feishuConsultation, type ChannelRef, type PlatformActor } from './channel-links.ts';
 import type { FeishuHistoryReader, Project, Settings } from './config.ts';
 import type { ProjectResource } from './project-resources.ts';
 
@@ -100,6 +100,7 @@ function historyMessages(items: unknown[], history: History, feishu: Feishu, cha
     // The reader's application scopes its Open IDs, even though the message and thread IDs are shared.
     const updatedAt = raw.data.update_time && Number(raw.data.update_time);
     const text = feishuCommandText(event.content, event.mentions?.find(mention => mention.id === feishu.botId || mention.id === feishu.appId));
+    if (yieldsToPeer(event.mentions ?? [], feishu) || answerHint(text, false, trigger.meta.rootId)) continue;
     const command = channelCommand(text);
     const answer = /^\/答\s+([\s\S]{1,3500})$/.exec(text)?.[1];
     inputs.push({ ...discussionInput(trigger, feishu.appId, history.appId), history: true,
