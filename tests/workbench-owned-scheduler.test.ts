@@ -141,3 +141,18 @@ test('同一执行规则按紧急度选择就绪工单，租约重试和资格�
   hub.finish(first.run, first.token, { outcome: 'done', summary: '已核对' });
   assert.equal(hub.claimNext('node', 'two')?.run, hub.runs('normal')[0]?.id);
 });
+
+test('容器完整回填两项子单，摘要不含受限正文，异常或委托回执不生成成果', () => {
+  const receipt = (text: string) => report({ text, finished: true }, undefined, 'contractor-container');
+  const body = '三档宽度核对完成\n' + '依据'.repeat(300) + '\n原型修订 123 · 试穿提示';
+  const result = receipt(body);
+  assert.equal(result.events?.length, 1);
+  assert.equal(result.events?.[0]?.type, 'contractor.work-result');
+  assert.equal(result.events?.[0]?.detail, body);
+  assert.ok(!result.summary?.includes('三档'));
+  assert.equal(receipt('FAILED: 没有依据').outcome, 'failed');
+  assert.equal(receipt('没有依据\n```contractor\n{}').ask?.[0]?.key, 'receipt-review');
+  assert.equal(receipt('长'.repeat(4001)).ask?.[0]?.key, 'receipt-review');
+  const delegation = receipt('请核对\n```contractor\n{"events":[{"id":"r","type":"contractor.delegate"}]}\n```');
+  assert.deepEqual(delegation.events?.map(e => e.type), ['contractor.delegate']);
+});

@@ -1,5 +1,5 @@
 import { key, type Ticket, type Trigger } from '../../upstream/superagent/src/core/index.ts';
-import type { Job } from './execution/protocol.ts';
+import { workResultType, type Job } from './execution/protocol.ts';
 import { consultationReplyType } from './channel-links.ts';
 import type { Agent } from './config.ts';
 import type { Development, developmentChanges } from './development.ts';
@@ -34,7 +34,7 @@ const consultationPrompt = [
   '将完整正文放在 detail 内，用 JSON 字符串保留换行。回执外的第一行只写「咨询已回复」，作为执行状态。',
 ].join('\n');
 
-export const workResultType = 'contractor.work-result';
+export { workResultType };
 
 const workResultPrompt = [
   '最后一条答复的首行只写简短摘要。在末尾的 agent-autoloop JSON 回执中放入一条完整成果事件：',

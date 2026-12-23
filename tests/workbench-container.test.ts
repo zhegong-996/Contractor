@@ -19,7 +19,7 @@ test('Linux 容器两租户只读接单，停止等待原容器消失，恢复�
     'cat >/tmp/marker', 'grep -q store-check /tmp/marker; grep -q 只读检查 /tmp/marker',
     'if grep -q stop-run /tmp/marker; then sleep 35; fi',
     'if grep -q alice-only /tmp/marker; then ! grep -q bob-only /tmp/marker || exit 22; echo alice-ok; else grep -q bob-only /tmp/marker; echo bob-ok; fi',
-    'sleep 2',
+    'echo "原型证据第二行"', 'sleep 2',
   ].join('\n');
   const image = docker(['build', '-q', '-'], 'FROM busybox:1.37.0\nCMD ' + JSON.stringify(['sh', '-c', script]) + '\n');
   const [{ openCollaboration }, { settingsSchema }, { ConsoleAuth }] = await Promise.all([
@@ -46,7 +46,7 @@ test('Linux 容器两租户只读接单，停止等待原容器消失，恢复�
   assert.throws(() => work.detail('bob', a));
   assert.throws(() => work.setExecutionControl('bob', true, 0), { status: 403 });
   await until(() => work.detail('alice', a).runs[0]?.state === 'claimed' && work.detail('bob', b).runs[0]?.state === 'claimed');
-  assert.match((await until(() => work.detail('alice', a).result)).text, /alice-ok/);
+  assert.equal((await until(() => work.detail('alice', a).result)).text, 'alice-ok\n原型证据第二行');
   assert.match((await until(() => work.detail('bob', b).result)).text, /bob-ok/);
   const c = start('alice', 'stop-run');
   const instances = () => docker(['ps', '-q', '--filter', 'ancestor=' + image]);

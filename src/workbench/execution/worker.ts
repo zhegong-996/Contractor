@@ -5,7 +5,7 @@ import path from 'node:path';
 import { trackWorkerProcesses, workerStopped } from '../worker-process.ts';
 import { codexAttemptUsage, commandAdapter } from './cli.ts';
 import type { Adapter, Job, Reading, Result, Turn, Usage, WorkerEntry, WorkerFactory } from './protocol.ts';
-import { parseResult } from './protocol.ts';
+import { parseResult, workResultType } from './protocol.ts';
 
 type Entry = WorkerEntry & {
   session: string; launchedAt?: number; stopping?: number; stopReason?: 'cancelled' | 'timeout';
@@ -53,7 +53,7 @@ function promptFor(job: Job, context: string) {
     + '"events":[{"id":"稳定标识","type":"成果类型","detail":"完整正文"}]}'].filter(Boolean).join('\n\n');
 }
 
-export function report(reading: Reading, reason?: Entry['stopReason']): Result {
+export function report(reading: Reading, reason?: Entry['stopReason'], adapter?: string): Result {
   const evidence = { ...(reading.session && { session: reading.session }),
     ...(reading.usage && { usage: reading.usage }), ...(reading.retryable === false && { retryable: false }),
     ...(reading.notLaunched && { notLaunched: true }) };
@@ -70,6 +70,12 @@ export function report(reading: Reading, reason?: Entry['stopReason']): Result {
     if (blocks.length > 1 || !payload || typeof payload !== 'object' || Array.isArray(payload)
       || Object.keys(payload).some(key => !['ask', 'notice', 'resolve', 'later', 'events'].includes(key))
       || !blocks.length && /^\s*```(?:agent-autoloop|contractor)/m.test(reading.text)) throw new Error('回执格式不一致');
+    // An offline checker may print plain Markdown. Keep every line in the same
+    // restricted result channel as a structured receipt, never in the status.
+    if (adapter === 'contractor-container' && !blocks.length && outcome === 'done') {
+      return parseResult({ outcome, summary: '容器已提交核对成果', ...evidence,
+        events: [{ id: 'work-result', type: workResultType, detail: reading.text.trim() }] });
+    }
     return parseResult({ ...payload, outcome, ...(outcome === 'failed' ? { error: first?.[2] || summary } : { summary: first?.[2] || summary }), ...evidence });
   } catch {
     return { outcome: 'done', summary: '执行回执需要人工核对', ...evidence, ask: [{ key: 'receipt-review',
@@ -214,7 +220,7 @@ export function workerFactory(home: string, claudeProvider?: string): WorkerFact
             return;
           }
         }
-        result = report(reading, entry.stopReason);
+        result = report(reading, entry.stopReason, entry.job.agent.use);
       } catch {
         result = report({ error: 'CLI 回执文件不可读' }, entry.stopReason);
       }

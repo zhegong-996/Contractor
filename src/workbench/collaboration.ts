@@ -3237,7 +3237,8 @@ export async function openCollaboration(config: Settings, auth: ConsoleAuth, sen
         return '\n已授权共享技能 ' + skill.title + ' · ' + ref.revision + '\n' + skill.instructions;
       }).join('\n');
       for (const ref of work.octop?.skills ?? []) octop.recordUse(ref.id, ref.revision, ticket.id);
-      const fullResult = !work.consultation && !development && (agent.engine === 'codex' || agent.engine === 'claude' || agent.engine === 'acp');
+      const fullResult = !work.consultation && !development && (agent.engine === 'codex' || agent.engine === 'claude'
+        || agent.engine === 'acp' || agent.execution?.kind === 'container');
       const prompt = executionPrompt({ agent, skillText, consultation: !!work.consultation,
         required: work.consultation?.requiredKnowledge, continuation, development, retry, hasKnowledge: entries.length > 0, fullResult,
         workerAdditions: workerContext?.text,
