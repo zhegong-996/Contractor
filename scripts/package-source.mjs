@@ -13,8 +13,8 @@ const destination = path.resolve(args.find(value => value !== '--committed') ?? 
 const stage = mkdtempSync(path.join(os.tmpdir(), 'contractor-source-'));
 
 const publicPaths = [
-  '.gitignore', '.gitmodules', '.github', 'AGENTS.md', 'CONTRIBUTING.md', 'DESIGN.md', 'LICENSE', 'PRODUCT.md', 'README.md',
-  'SECURITY.md', 'THIRD_PARTY_NOTICES.md', 'package.json', 'package-lock.json', 'sources.lock.json', 'tsconfig.json',
+  '.gitignore', '.gitmodules', '.github', 'AGENTS.md', 'CONTRIBUTING.md', 'DESIGN.md', 'GOVERNANCE.md', 'LICENSE', 'PRODUCT.md', 'README.md',
+  'SECURITY.md', 'THIRD_PARTY_NOTICES.md', 'TRADEMARKS.md', 'package.json', 'package-lock.json', 'sources.lock.json', 'tsconfig.json',
   'bin', 'fixtures', 'integrations', 'licenses', 'scripts', 'src', 'tests', 'workbench',
   'docs',
 ];
@@ -64,6 +64,8 @@ try {
     checkCommitted(directory, selection);
     copy(directory, prefix, files(directory, selection));
   }
+  // Check the files recipients actually get, including links from the entry documents.
+  execFileSync(process.execPath, ['scripts/check-docs.mjs'], { cwd: path.join(stage, name), stdio: 'inherit' });
   mkdirSync(destination, { recursive: true });
   const artifact = path.join(destination, name + '.tar.gz');
   execFileSync('tar', ['-czf', artifact, '-C', stage, name], {
