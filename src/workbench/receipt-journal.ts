@@ -2,6 +2,7 @@ import type { DatabaseSync } from 'node:sqlite';
 import type { Rejected, Result, Usage } from './execution/protocol.ts';
 import type { RemoteStop } from './devices.ts';
 import type { modelReceipt } from './isolation.ts';
+import type { DelegationDenied } from './delegations.ts';
 import { digest } from './knowledge.ts';
 
 export type ReceiptDraft = {
@@ -9,6 +10,9 @@ export type ReceiptDraft = {
   outcome: Result; usage?: Usage; model: Awaited<ReturnType<typeof modelReceipt>>;
   stop?: Pick<RemoteStop, 'usageCoverage' | 'state'>;
   rejected?: Rejected[];
+  /** Business rejection survives the gap between native acknowledgement and ticket projection. */
+  blocked?: 'delegation-rejected' | 'receipt-invalid';
+  delegationIssue?: DelegationDenied['issue'];
 };
 
 export class ReceiptJournal {

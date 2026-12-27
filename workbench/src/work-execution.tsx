@@ -1,4 +1,4 @@
-import type { ReactNode } from 'react';
+import { useLayoutEffect, useRef, type ReactNode } from 'react';
 import { Activity, ArrowRight, Bot, LockKeyhole } from 'lucide-react';
 import { useData, type Snapshot, type Ticket } from './api.ts';
 import { Markdown } from './markdown.tsx';
@@ -13,6 +13,16 @@ const runStates: Record<string, [string, string]> = {
 export function RunHistory({ ticket, workspace, project, route, actions }: PageProps & { ticket: Ticket; actions: ReactNode }) {
   const runs = ticket.runs.slice().reverse();
   const selected = route.run ? runs.find(run => run.id === route.run) : runs[0];
+  const selectedLink = useRef<HTMLAnchorElement>(null);
+  useLayoutEffect(() => {
+    const link = selectedLink.current;
+    const list = link?.parentElement;
+    if (!link || !list) return;
+    // Reveal a deep-linked round without moving the ticket being read.
+    const view = list.getBoundingClientRect(), item = link.getBoundingClientRect();
+    if (item.left < view.left || item.right > view.right) list.scrollLeft += item.left - view.left;
+    if (item.top < view.top || item.bottom > view.bottom) list.scrollTop += item.top - view.top;
+  }, [selected?.id]);
   const attributions = new Map(workspace.agents.map(agent => [agent.id, agent.title]));
   const origin = route.conversationOrigin;
   return <div className="detail-stack">
@@ -24,7 +34,7 @@ export function RunHistory({ ticket, workspace, project, route, actions }: PageP
           const [label, tone] = run.stopping ? ['停止确认中', 'amber'] : runStates[run.state] ?? ['状态待同步', 'neutral'];
           const timestamp = run.finishedAt ?? run.startedAt;
           return <a className="run-history-item" key={run.id} href={withConversationOrigin(runRoute(project.id, ticket.id, run.id), origin)}
-            aria-current={selected?.id === run.id ? 'page' : undefined}>
+            ref={selected?.id === run.id ? selectedLink : undefined} aria-current={selected?.id === run.id ? 'page' : undefined}>
             <span className="run-history-line"><strong>执行 #{run.id}</strong><Pill tone={tone}>{label}</Pill></span>
             <span className="run-history-line"><span>{run.version ? '第 ' + run.version + ' 版' : '待装配'}</span>
               {timestamp && <time dateTime={timestamp}>{date(timestamp)}</time>}</span>

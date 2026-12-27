@@ -71,6 +71,7 @@ type ProjectChanges = {
   withdrawProjectAuthority: (project: Project, member: string) => number[];
   cancelRun: (run: number) => void;
   reconcileProjectDecisions: (project: Project, previous: string, successor: string) => void;
+  restoreReviews: (project: Project, member: string) => void;
 };
 
 export function projectDirectory(store: SuperAgentStore, loaded: ReturnType<typeof loadProjectDirectory>,
@@ -130,7 +131,8 @@ export function projectDirectory(store: SuperAgentStore, loaded: ReturnType<type
 
   function exportProjectTemplate(actor: string, id: string) {
     const project = projectFor(id, actor);
-    return buildProjectTemplate(project);
+    if (!mayStart(project, actor)) throw new WorkbenchError('当前角色没有导出项目计划的权限。', 403);
+    return buildProjectTemplate({ ...project, topics: topicsFor(project) });
   }
 
   function addProjectMember(actor: string, id: string, person: string, role: 'collaborator' | 'reader' = 'collaborator') {
@@ -138,14 +140,21 @@ export function projectDirectory(store: SuperAgentStore, loaded: ReturnType<type
     if (!maintain(project, actor)) throw new WorkbenchError('由项目维护人添加成员。', 403);
     if (!account(person)) throw new WorkbenchError('找不到已启用的工作台账号。', 404);
     if (project.members.includes(person)) return;
-    store.atomic(() => {
-      store.db.prepare(`INSERT INTO workbench_project_member(project,member,active) VALUES (?,?,1)
-        ON CONFLICT(project,member) DO UPDATE SET active=1`).run(id, person);
-      if (role === 'reader') store.db.prepare('INSERT OR IGNORE INTO workbench_project_reader VALUES (?,?)').run(id, person);
-      audit(id, 'project.member-added', { actor, member: person, role });
-    });
+    const previous = project.members;
+    project.members = [...previous, person];
+    try {
+      store.atomic(() => {
+        store.db.prepare(`INSERT INTO workbench_project_member(project,member,active) VALUES (?,?,1)
+          ON CONFLICT(project,member) DO UPDATE SET active=1`).run(id, person);
+        if (role === 'reader') store.db.prepare('INSERT OR IGNORE INTO workbench_project_reader VALUES (?,?)').run(id, person);
+        audit(id, 'project.member-added', { actor, member: person, role });
+        if (role === 'collaborator') changes.restoreReviews(project, person);
+      });
+    } catch (error) {
+      project.members = previous;
+      throw error;
+    }
     if (role === 'reader') projectReaders.add(projectReaderKey(id, person));
-    project.members.push(person);
   }
 
   function removeProjectMember(actor: string, id: string, person: string) {
@@ -189,6 +198,7 @@ export function projectDirectory(store: SuperAgentStore, loaded: ReturnType<type
         if (role === 'reader') store.db.prepare('INSERT INTO workbench_project_reader VALUES (?,?)').run(id, person);
         else store.db.prepare('DELETE FROM workbench_project_reader WHERE project=? AND member=?').run(id, person);
         audit(id, 'project.member-role-changed', { actor, member: person, role });
+        if (role === 'collaborator') changes.restoreReviews(project, person);
         return role === 'reader' ? withdrawProjectAuthority(project, person) : [];
       });
     } catch (error) {

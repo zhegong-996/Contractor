@@ -1,10 +1,11 @@
+import type { ProjectInvite } from './project-invitations.ts';
 import { randomBytes } from 'node:crypto';
 import { ROLE_LABELS, CONSOLE_ROLES, type ConsoleAuth, type ConsoleRole } from '../console-auth.ts';
 import { rbacEnforce } from '../rbac.ts';
 import type { Collaboration } from './collaboration.ts';
 import { WorkbenchError } from './errors.ts';
 export function permissionAdmin(auth: ConsoleAuth, work: Collaboration) {
-  const invitations = new Map<string, { actor: string; role: ConsoleRole; salt?: string; expires: number; token: string }>();
+  const invitations = new Map<string, { actor: string; role: ConsoleRole; salt?: string; scope?: ProjectInvite & { direct: boolean }; expires: number; token: string }>();
   function invalidate(username: string) {
     for (const [name, row] of invitations) if (username === name || row.actor === username || row.expires <= Date.now()) invitations.delete(name);
   }
@@ -47,7 +48,7 @@ export function permissionAdmin(auth: ConsoleAuth, work: Collaboration) {
         manageQuotas: rbacEnforce(id, 'platform-quota-admin'),
       },
     }));
-    return { rows, rolePermissions,
+    return { rows, rolePermissions, projects: work.invitations.choices(actor),
       roles: CONSOLE_ROLES.filter(role => mayManagePrivileged || !privileged(role))
       .map(role => ({ id: role, label: ROLE_LABELS[role] })) };
   }
@@ -62,21 +63,23 @@ export function permissionAdmin(auth: ConsoleAuth, work: Collaboration) {
   }
   return {
     list, changes,
-    invite(actor: string, username: string, role?: ConsoleRole) {
+    invite(actor: string, username: string, role?: ConsoleRole, target?: ProjectInvite) {
       return serialize(async () => {
         manager(actor);
         const existing = auth.listAccounts().find(row => row.username === username);
         if (existing) {
           manageable(actor, username);
-          if (role || existing.disabled || privileged(existing.role)) throw new WorkbenchError('该账号不可邀请，请核对账号和权限。', 409);
+          if (target || role || existing.disabled || privileged(existing.role)) throw new WorkbenchError('该账号不可邀请，请核对账号和权限。', 409);
         } else {
           if (!role || !/^[a-zA-Z0-9_-]{2,32}$/.test(username)) throw new WorkbenchError('请填写新账号和角色。', 400);
           mayCreate(actor, role);
         }
+        if (role === 'viewer' && target?.role === 'collaborator') throw new WorkbenchError('平台只读账号只能以只读身份加入项目。', 409);
+        const scope = existing ? undefined : work.invitations.validate(actor, username, target);
         for (const [name, entry] of invitations) if (entry.expires <= Date.now()) invitations.delete(name);
         const token = randomBytes(32).toString('hex');
         const expires = Date.now() + 900000;
-        invitations.set(username, { actor, role: existing?.role ?? role!, salt: existing?.salt, token, expires });
+        invitations.set(username, { actor, role: existing?.role ?? role!, salt: existing?.salt, token, expires, scope });
         auth.audit('account.invited', actor, { username });
         return { token, expires };
       });
@@ -96,9 +99,11 @@ export function permissionAdmin(auth: ConsoleAuth, work: Collaboration) {
           auth.changePassword(username, password, i.actor);
         } else {
           if (auth.listAccounts().some(a => a.username === username)) throw expired();
+          const scope = work.invitations.validate(i.actor, username, i.scope, i.scope);
           await auth.createAccount(username, password, i.role, i.actor);
+          if (scope) return { username, ...work.invitations.join(i.actor, username, scope) };
         }
-        return username;
+        return { username };
       });
     },
     changeRole(actor: string, username: string, role: ConsoleRole) {

@@ -1,5 +1,6 @@
-import { useEffect, useState } from 'react';
-import { ArrowRight, BookOpen, Clipboard, Download, FolderKanban, GitBranch, Link2, MessageSquare, Plus, Plug2 } from 'lucide-react';
+import { useEffect, useRef, useState } from 'react';
+import { Dropdown } from 'antd';
+import { ArrowRight, BookOpen, ChevronDown, Clipboard, Download, FolderKanban, GitBranch, Link2, MessageSquare, Plus, Plug2 } from 'lucide-react';
 import { ProjectPermissions } from './access-settings.tsx';
 import { roleLabel } from './platform-access.tsx';
 import { api, uid, useData, useTickets, type Channels, type FigmaSourceStatus, type GitHubConnection, type Imported, type Resource } from './api.ts';
@@ -10,6 +11,7 @@ import { Receipts } from './agents.tsx';
 import { ProjectRoutingPanel } from './operations-settings.tsx';
 import { ProjectRegression } from './project-regression.tsx';
 import { TopicContactSettings } from './topic-contacts.tsx';
+import { SourceLog } from './project-controls.tsx';
 import { DeliverySetup } from './project-delivery-setup.tsx';
 import { ProjectPlansPanel } from './project-plans.tsx';
 import { Button } from './components/button.tsx';
@@ -17,15 +19,42 @@ import { Input } from './components/input.tsx';
 import { TabsContent } from './components/page-tabs.tsx';
 import { Markdown } from './markdown.tsx';
 import { Avatar, date, Empty, Ext, Failure, Field, Loading, MaterialIcon, Modal, PageTabs, Pill, Section, short, Source,
-  TicketStatus, TopicOptions, topicName, useActions, useStored, Version } from './ui.tsx';
+  TicketStatus, TopicOptions, topicName, useActions, useMediaQuery, useStored, Version } from './ui.tsx';
 
 const tabs = [['structure', '项目结构'], ['sources', '资料与连接'], ['plans', '目标与例行'], ['template', '项目模板'], ['regression', '回归评估'], ['usage', '用量'],
   ['settings', '项目设置'], ['routing', '职责与路由']] as const;
 export function ProjectPage(props: PageProps) {
   const { project, route } = props;
-  const shown = tabs.filter(([id]) => (!['settings', 'routing'].includes(id) || project.maintain));
+  const shown = tabs.filter(([id]) => (!['settings', 'routing'].includes(id) || project.maintain)
+    && (!['plans', 'template'].includes(id) || project.mayStart));
   const tab = shown.find(([id]) => id === route.tab)?.[0] ?? 'structure';
-  return <div className="page-scroll"><div className="project-page">
+  const small = useMediaQuery('(max-width: 660px)');
+  const compact = useMediaQuery('(max-width: 1080px)');
+  const primary = small ? ['structure', 'sources'] : compact
+    ? ['structure', 'sources', 'settings'] : ['structure', 'sources', 'plans', 'settings', 'routing'];
+  const visible = small && !primary.includes(tab) ? ['structure', tab] : primary;
+  const items = shown.filter(([id]) => visible.includes(id) || id === tab);
+  const [open, setOpen] = useState(false);
+  const root = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!open) return;
+    const escape = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' || event.isComposing) return;
+      setOpen(false);
+      root.current?.querySelector<HTMLButtonElement>('.project-tools')?.focus({ preventScroll: true });
+    };
+    document.addEventListener('keydown', escape, true);
+    return () => document.removeEventListener('keydown', escape, true);
+  }, [open]);
+  const more = <Dropdown classNames={{ root: 'project-more' }} autoFocus trigger={['click']} open={open} onOpenChange={setOpen} placement="bottomRight"
+    menu={{ items: shown.filter(([key]) => !visible.includes(key)).map(([key, label]) => ({
+      key, label: <a href={routeFor(project.id, 'project', undefined, key)}>{label}</a>,
+    })), selectedKeys: [tab], onClick: () => setOpen(false) }}>
+    <Button className="project-tools" size="sm" variant="ghost" aria-haspopup="menu" aria-expanded={open} aria-label="更多项目工具">
+      更多<ChevronDown size={15} />
+    </Button>
+  </Dropdown>;
+  return <div className="page-scroll"><div className="project-page" ref={root}>
     <header className="object-header"><div className="object-emblem"><FolderKanban size={25} /></div>
       <div className="min-w-0"><h1>{project.title}</h1><div className="object-meta"><span>{project.members.length} 位成员</span>
         <span>{project.topics.length} 个主题</span><span>{project.resources.filter(r => r.state === 'bound').length} 个来源</span></div></div>
@@ -34,7 +63,7 @@ export function ProjectPage(props: PageProps) {
       </div>
     </header>
     {['settings', 'routing'].includes(route.tab ?? '') && !project.maintain && <Failure error={new Error('当前账号没有项目设置权限。')} />}
-    <PageTabs label="项目详情" value={tab} items={shown} onChange={value => go(project.id, 'project', undefined, value)}>
+    <PageTabs label="项目详情" value={tab} items={items} extra={more} onChange={value => go(project.id, 'project', undefined, value)}>
       <TabsContent value="structure" className="detail-stack"><Structure {...props} /></TabsContent>
       <TabsContent value="sources" className="detail-stack"><Sources {...props} /></TabsContent>
       <TabsContent value="plans" className="detail-stack"><ProjectPlansPanel project={project.id} maintain={project.maintain} /></TabsContent>
@@ -51,7 +80,7 @@ export function ProjectPage(props: PageProps) {
 function ProjectTemplatePanel({ project }: { project: PageProps['project'] }) {
   const { run, busy } = useActions();
   return <Section title="项目模板">
-    <p className="muted-text">模板包含目标、主题结构、审批阶段、例行任务与模型路线。成员、凭据、交付仓库和额度策略不会导出，导入者自动成为新项目维护人与审批人。</p>
+    <p className="muted-text">模板保留目标、主题结构、审批阶段、例行任务与模型路线。成员、凭据、交付仓库、额度和指定原工单的续办任务不导出。导入人负责审批，例行任务须在新项目核对后启用。</p>
     <div className="actions">
       <Button variant="outline" disabled={busy} onClick={() => void run(async () => {
         const data = await api<{ title?: string; kind: string } & object>('project/' + project.id + '/template');
@@ -77,7 +106,14 @@ function Structure({ workspace, project, openTask }: PageProps) {
   const projectAgents = workspace.agents.filter(item => item.projects.includes(project.id));
   const { busy, run } = useActions();
   const work = useTickets({ project: project.id, purpose: 'work', limit: 6 }, true, 4000);
+  const goals = project.goals.filter(g => !g.done);
+  const needsYou = workspace.needsYou.filter(d => d.actionable && d.project === project.id);
   return <>
+    {(!!goals.length || !!needsYou.length) && <div className="project-brief">
+      {goals.length > 0 && <a href={routeFor(project.id, 'project', undefined, 'plans')}>
+        当前目标 · {goals[0]!.title}{goals.length > 1 && ' 等 ' + goals.length + ' 项'}</a>}
+      {!!needsYou.length && <a href={routeFor(project.id, 'inbox') + '?scope=project'}>本项目待我处理 · {needsYou.length}<ArrowRight size={15} /></a>}
+    </div>}
     {!!related.length && <Section title="项目关系">{related.map(p => <a className="record-row" key={p.id} href={routeFor(p.id, 'project')}>
       <GitBranch size={16} /><strong>{p.title}</strong><span>{p.parent === project.id ? '子项目' : p.id === project.parent ? '上级项目' : '关联项目'}</span><ArrowRight size={15} />
     </a>)}</Section>}
@@ -85,7 +121,9 @@ function Structure({ workspace, project, openTask }: PageProps) {
       setNewTopicId('topic-' + uid().replaceAll('-', '').slice(0, 12)); show(true);
     }}><Plus />新建主题</Button> : undefined}>
       {project.topics.length ? project.topics.map(topic => <div className="topic-row" key={topic.id} data-child={!!topic.parent}>
-        <MessageSquare size={16} /><a href={routeFor(project.id, 'chat', topic.id)}><strong>{topic.title}</strong></a>{topic.parent && <small>{topicName(project, topic.parent)}</small>}
+        <a className="topic-name" href={routeFor(project.id, 'chat', topic.id)}>
+          <MessageSquare size={16} /><strong>{topic.title}</strong>{topic.parent && <small>{topicName(project, topic.parent)}</small>}
+        </a>
         <a className="text-button" href={projectWorkRoute(project.id, topic.id)}>查看工单<ArrowRight size={14} /></a>
         {project.mayDispatch && <Button size="sm" variant="ghost" onClick={() => openTask({ topic: topic.id })}>发起</Button>}
         {project.maintain && <Button size="sm" variant="ghost" onClick={() => setContactTopic(topic.id)}>配置咨询</Button>}
@@ -94,7 +132,7 @@ function Structure({ workspace, project, openTask }: PageProps) {
     <Section title="项目工单" action={<a className="text-button" href={projectWorkRoute(project.id)}>全部工单 <ArrowRight size={15} /></a>}>
       {work.error ? <Failure error={work.error} retry={() => void work.refetch()} /> : work.isPending ? <Loading />
         : work.rows.length ? work.rows.map(item => <a className="project-ticket-row" href={routeFor(project.id, 'work', item.id)} key={item.id}>
-          <code title={item.id}>{short(item.id)}</code><strong>{item.title}</strong>
+          <strong title={short(item.id)}>{item.title}</strong>
           {item.work.version && <Version version={item.work.version} />}<TicketStatus ticket={item} />
         </a>) : <p className="muted-text">暂无工单。</p>}
     </Section>
@@ -106,9 +144,15 @@ function Structure({ workspace, project, openTask }: PageProps) {
       </div>)}</div>
     </Section>
     <Section title="项目 Agent" action={project.mayStart && own.length ? <Button variant="outline" size="sm" onClick={() => setAgentForm(true)}><Plus />加入我的 Agent</Button> : undefined}>
-      {projectAgents.map(agent => <div className="record-row" key={agent.id}><strong>{agent.title}</strong><span>{agent.owner}</span></div>)}
-      {!projectAgents.length && <p className="muted-text">{own.length ? '选择「加入我的 Agent」授权本项目使用。' : project.mayStart ? '请先由部署者在 workbench.json 登记执行 Agent，再由 Agent 所有者加入项目。' : '暂无已加入的 Agent。'}</p>}
+      {!!projectAgents.length && <a className="text-button" href={routeFor(project.id, 'agents')}>
+        查看 {projectAgents.length} 位 Agent 的分工与接入状态 <ArrowRight size={15} />
+      </a>}
+      {!projectAgents.length && <p className="muted-text">{own.length ? '选择「加入我的 Agent」授权本项目使用。' : project.mayStart ? '本项目还没有执行 Agent。请有执行设备的成员加入，暂时仍可讨论和整理资料。' : '暂无已加入的 Agent。'}</p>}
     </Section>
+    {!projectAgents.length && !own.length && project.mayStart && <div className="actions">
+      <a className="text-button" href="#/account?tab=workers">检查我的执行设备 <ArrowRight size={15} /></a>
+      {workspace.canManageServices && <a className="text-button" href="#/platform?tab=models">查看模型连接</a>}
+    </div>}
     {agentForm && <Modal title="加入我的 Agent" close={() => setAgentForm(false)}><form className="form" onSubmit={async event => {
       event.preventDefault(); const form = new FormData(event.currentTarget);
       if (await run(() => api('project/' + project.id + '/agent', { agent: form.get('agent') }), 'Agent 已加入')) setAgentForm(false);
@@ -139,7 +183,7 @@ function Sources({ project, workspace }: PageProps) {
     {figma.error && <Failure error={figma.error} retry={() => void figma.refetch()} />}
     {project.resources.length ? project.resources.map(ref => <ResourceRow refInfo={ref} key={ref.ref} project={project}
       connection={ref.source === 'github' ? github.data?.find(repo => repo.repository === ref.externalId.toLowerCase()) : undefined}
-      figma={figma.data?.find(status => status.resource === ref.ref)}
+      figma={!figma.error ? figma.data?.find(status => status.resource === ref.ref) : undefined}
       />)
       : <Empty title="暂无项目来源" icon={<Link2 />} />}
     {project.importableSources.length > 0 && <a className="text-button mt-3" href={routeFor(project.id, 'knowledge')}><BookOpen size={16} />在知识库接入正文 <ArrowRight size={15} /></a>}
@@ -151,10 +195,12 @@ function Sources({ project, workspace }: PageProps) {
       <Field label="来源类型"><select name="source"><option value="figma">Figma</option><option value="document">外部文档</option></select></Field>
       <Field label="名称"><Input name="label" required maxLength={100} /></Field>
       <Field label="资料链接"><Input name="url" type="url" required placeholder="https://…" /></Field>
+      <p className="muted-text">关联链接供成员点回查看。同步正文需另行配置来源和读取授权。</p>
       <Field label="源版本（选填）"><Input name="revision" maxLength={120} /></Field>
       <div className="form-actions"><Button type="submit" disabled={busy}>关联</Button></div>
     </form></Modal>}
   </Section>
+    {project.maintain && <SourceLog project={project.id} />}
     <DeliverySetup project={project} />
     {workspace.githubEnabled && <ChannelArchive project={project} />}</>;
 }
@@ -175,6 +221,11 @@ function ResourceRow({ refInfo, project, connection, figma }: { refInfo: Resourc
   figma?: FigmaSourceStatus }) {
   const { run, busy } = useActions();
   const reason = connection?.failure?.reason;
+  const observe = (refInfo.source === 'figma' || refInfo.source === 'github') &&
+    (project.observedSources.includes(refInfo.source) || figma?.observe);
+  const pending = figma?.knowledgeState === 'candidate';
+  const sourceOwner = project.importableSources.some(source => source.ref === refInfo.ref);
+  const blocked = figma?.state === 'unavailable';
   return <div className="resource-row"><MaterialIcon /><div>
     <strong><Ext href={refInfo.url}>{refInfo.label}</Ext></strong>
     <div className="inline-meta"><Source channel={refInfo.source} />
@@ -186,22 +237,29 @@ function ResourceRow({ refInfo, project, connection, figma }: { refInfo: Resourc
       {reason && <span>{({ network: '网络连接失败', 'rate-limit': 'GitHub 限流', access: '仓库访问失败', sync: '数据同步未完成' })[reason]}</span>}
       {connection.lastSuccessAt && <span>上次成功 {date(connection.lastSuccessAt, true)}</span>}
     </div>}
-    {figma && <div className="inline-meta"><Pill tone={figma.state === 'verified' ? 'green' : 'amber'}>
-      {({ verified: '源站权限已核对', unverified: '等待核对源站权限', unavailable: '源站资料不可用' })[figma.state]}</Pill>
-      {figma.revision && <code title={figma.revision}>源版本 {short(figma.revision, 12)}</code>}
-      {figma.checkedAt && <time>{date(new Date(figma.checkedAt).toISOString(), true)}</time>}
-      {figma.candidate && <a href={routeFor(project.id, 'knowledge', figma.candidate, figma.knowledgeState === 'candidate' ? 'review' : 'current')}>
-        {figma.knowledgeState === 'candidate' ? '查看知识候选' : '查看关联知识'}</a>}
-      {project.importableSources.some(source => source.ref === refInfo.ref) && <Button size="sm" variant="ghost" disabled={busy} onClick={async () => {
-        const result = await run(() => api<Imported>('project/' + project.id + '/knowledge-import', { resource: refInfo.ref }), '已核对来源版本');
-        if (result) go(project.id, 'knowledge', result.id, result.state === 'published' ? 'current' : 'review');
-      }}>核对源版本</Button>}
-    </div>}
+    {observe && <p className="source-note">仅观察 · 记录修订，未读取新正文。{project.maintain ? '可在下方同步设置恢复。' : '请项目维护人恢复同步。'}</p>}
+    {blocked ? <p className="source-note" role="status">源站读取权限已失效。相关资料、派生知识和成果已隐藏，请资料负责人检查授权。</p>
+      : figma && !observe && <div className="source-state">
+        <div className="inline-meta"><span>{figma.state === 'verified' ? '已核对读取权限' : '等待核对读取权限'}</span>
+          {figma.node && <span>节点 {figma.node}</span>}
+          {figma.checkedAt && <time>{date(new Date(figma.checkedAt).toISOString(), true)}</time>}
+        </div>
+        {figma.adopted && <a href={routeFor(project.id, 'knowledge', figma.adopted.id, 'current')}>现行依据 · 修订 {figma.adopted.revision}</a>}
+        {pending && figma.candidate && <div className="inline-meta">
+          <a href={routeFor(project.id, 'knowledge', figma.candidate, 'review')}>核对候选 · 修订 {figma.revision}</a>
+          <span>{figma.adopted ? '尚未替代现行依据' : '采用后才会用于新工单'}</span>
+        </div>}
+      </div>}
+    {sourceOwner && refInfo.source === 'figma' && !observe && <Button size="sm" variant="ghost" disabled={busy} onClick={async () => {
+      const result = await run(() => api<Imported>('project/' + project.id + '/knowledge-import', { resource: refInfo.ref }), '已核对来源版本');
+      if (result) go(project.id, 'knowledge', result.id, result.state === 'published' ? 'current' : 'review');
+    }}>{blocked ? '重新核对授权' : '核对源版本'}</Button>}
     </div>
     {project.maintain && refInfo.state === 'observe' && refInfo.purpose !== 'reference' && refInfo.source === 'github'
       ? <Button size="sm" variant="outline" disabled={busy} onClick={() => void run(() => api('project/' + project.id + '/bind',
         { source: refInfo.source, externalId: refInfo.externalId }), '来源已绑定')}>确认绑定</Button>
-      : <Pill tone={refInfo.state === 'bound' ? 'green' : 'neutral'}>{refInfo.state === 'bound' ? '已关联' : '仅观察'}</Pill>}
+      : blocked || observe || figma ? null : <Pill tone="neutral">{refInfo.state !== 'bound' ? '仅观察'
+        : refInfo.purpose === 'reference' && !refInfo.syncConfigured ? '仅链接' : '已关联'}</Pill>}
   </div>;
 }
 

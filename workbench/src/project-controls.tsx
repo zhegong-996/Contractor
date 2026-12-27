@@ -37,16 +37,17 @@ function ActionEditor({ saved, route, refresh }: { saved: Rules; route: string; 
   </Section>;
 }
 
-function SourceLog({ root }: { root: string }) {
+export function SourceLog({ project }: { project: string }) {
+  const root = 'project/' + part(project) + '/';
   const [open, toggle] = useState(false);
   const { run, busy } = useActions();
   const [edit, setEdit] = useState<{ source: Events['observe'][number]; observe: boolean; revision: number }>();
   const [pages, go] = useState<number[]>([]);
   const before = pages.at(-1);
-  const query = useData<Events>(open ? root + 'source-events' + (before ? '?before=' + before : '') : '');
+  const query = useData<Events>(open ? root + 'source-events' + (before ? '?before=' + before : '') : '', before ? undefined : 5000);
   const data = query.data;
   return <details className="form-disclosure" onToggle={e => toggle(e.currentTarget.open)}>
-    <summary>来源归属与版本记录</summary>
+    <summary>来源同步设置与修订记录</summary>
     {open && (query.error ? <Failure error={query.error} retry={() => void query.refetch()} /> : !data ? <Loading /> : <>
       <p className="muted-text">只观察时记录预计归属，不自动派工或导入。撤权始终生效。启用处理仍需先连接来源。</p>
       {(['github', 'figma'] as const).map(source => {
@@ -61,7 +62,8 @@ function SourceLog({ root }: { root: string }) {
         </div>;
       })}
       {edit && <Modal title={sources[edit.source] + (edit.observe ? ' · 只观察' : ' · 恢复处理')} close={() => setEdit(undefined)}>
-        <p>{edit.observe ? '新消息和修订只记录归属。已派发的任务继续执行。' : '新消息将按项目规则处理，观察期的同一条命令不会补派。资料同步会重新核对当前版本。'}</p>
+        <p>{edit.observe ? '仅记录来源和修订，不再读取新正文、生成候选或派工。已派发的任务继续执行，撤权仍会生效。'
+          : '将核对来源当前版本。新修订仍需人工采用，观察期间的事件不会补派工单。'}</p>
         <div className="form-actions">
           <Button variant="outline" onClick={() => setEdit(undefined)}>取消</Button>
           <Button disabled={busy} onClick={async () => {
@@ -95,6 +97,5 @@ export function ProjectControls({ project }: { project: string }) {
   return <>
     {rules.error ? <Failure error={rules.error} retry={() => void rules.refetch()} /> : !rules.data ? <Loading /> :
       <ActionEditor saved={rules.data} route={route} refresh={() => void rules.refetch()} />}
-    <SourceLog root={root} />
   </>;
 }

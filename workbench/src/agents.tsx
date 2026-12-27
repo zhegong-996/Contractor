@@ -3,9 +3,10 @@ import { api, useData, useTickets, type Agent, type Usage } from './api.ts';
 import { agentSettingsRoute, go, routeFor, type PageProps } from './navigation.ts';
 import { TabsContent } from './components/page-tabs.tsx';
 import { Button } from './components/button.tsx';
-import { Avatar, date, Empty, Failure, Loading, PageTabs, Pill, SearchBox, Section, Segments, TicketStatus, useActions, useMobileLayout, useStored } from './ui.tsx';
+import { Avatar, date, Empty, Failure, Loading, PageTabs, Pill, SearchBox, Section, Segments, TicketStatus, useActions, useSessionScroll, useStored } from './ui.tsx';
 import { AgentMemory, AgentOperations } from './agent-operations.tsx';
 import { AgentLibrary } from './agent-library.tsx';
+import { executionTargetState, useExecutionTargets } from './execution-target.tsx';
 import { WorkerHarness } from './worker-harness.tsx';
 
 const agentTabs = [['profile', '职责与委托'], ['memory', '项目知识'], ['receipts', '执行与费用']] as const;
@@ -13,11 +14,10 @@ export function AgentsPage(props: PageProps) {
   const { workspace, project, route } = props;
   const tab = route.item ? undefined : route.tab;
   const library = tab === 'library' && workspace.octopEnabled;
-  const narrow = useMobileLayout();
   const catalogue = tab !== 'devices' && tab !== 'budgets' && !library;
   return <div className="agent-workspace">
     <nav className="agent-navigation" aria-label="Agent 配置入口">
-      <a className="text-button" href={routeFor(project.id, 'agents')} aria-current={catalogue ? 'page' : undefined}><Bot size={16} />{narrow && catalogue && !route.item ? <h1 className="nav-page-title">项目 Agent</h1> : '项目 Agent'}</a>
+      <a className="text-button" href={routeFor(project.id, 'agents')} aria-current={catalogue ? 'page' : undefined}><Bot size={16} />项目 Agent</a>
       <a className="text-button" href={agentSettingsRoute('agent', project.id)}><Bot size={16} />个人 Agent</a>
       {workspace.canManageServices && <a className="text-button" href={agentSettingsRoute('router', project.id)}><Routing size={16} />平台 Router</a>}
       <a className="text-button" href={agentSettingsRoute('workers', project.id)}><Laptop size={16} />我的 Worker</a>
@@ -28,69 +28,101 @@ export function AgentsPage(props: PageProps) {
   </div>;
 }
 
+function availability(agent: Agent, project: string, targets: ReturnType<typeof useExecutionTargets>) {
+  if (!agent.enabled) return { text: '暂停接单', tone: 'neutral' } as const;
+  if (!agent.executionCapabilities.available) return { text: agent.executionCapabilities.reason ?? '待配置', tone: 'amber' } as const;
+  if (!agent.activeProjects.includes(project)) return { text: '所有者无项目执行权限', tone: 'amber' } as const;
+  const state = executionTargetState(targets, agent, '');
+  if (!agent.executionCapabilities.remote && !state.policy?.primary) return { text: '已接入', tone: 'green' } as const;
+  if (targets.routes.error || targets.devices.error) return { text: '设备待核对', tone: 'amber' } as const;
+  if (!state.ready && targets.routes.fetchStatus === 'idle') return { text: '已登记', tone: 'neutral' } as const;
+  if (!state.ready) return { text: '核对设备中', tone: 'neutral' } as const;
+  if (!state.choices.length) return { text: '待接入设备', tone: 'amber' } as const;
+  const candidates = state.implied ? [state.implied] : state.choices;
+  if (candidates.some(row => row.readyAgents.includes(agent.id))) return { text: state.needsChoice ? '可选设备' : '设备就绪', tone: 'green' } as const;
+  if (candidates.some(row => row.claimsPaused)) return { text: '设备暂停接单', tone: 'amber' } as const;
+  return { text: candidates.some(row => row.online) ? '运行环境待核对' : '设备离线', tone: 'amber' } as const;
+}
+
 function ProjectAgentCatalog(props: PageProps) {
   const { workspace, project, route } = props;
   const [query, search] = useStored('agents-search:' + project.id, '');
   const [scope, setScope] = useStored('agents-scope:' + project.id, 'all');
   const all = workspace.agents.filter(agent => agent.projects.includes(project.id));
-  const ownerNames = new Map(project.members.map(member => [member.name, member.displayName ?? member.name]));
+  const targets = useExecutionTargets(all.some(a => a.executionCapabilities.registerDevice) && project.mayStart ? project.id : undefined);
+  const scroll = useSessionScroll(['agents', project.id, scope, query].join('/'), { ready: !route.item });
+  const names = new Map(project.members.map(member => [member.name, member.displayName ?? member.name]));
+  const roles = new Map(workspace.functions.map(duty => [duty.id, duty.title]));
+  const label = (rule: typeof project.dispatch[number]) => project.topics.find(t => t.id === rule.topic)?.title ?? '全项目';
+  const active = new Set(all.filter(a => a.activeProjects.includes(project.id)).map(a => a.id));
+  const missing = project.dispatch.filter(rule => ![rule.agent, ...(rule.alternates ?? [])].some(id => active.has(id)));
+  const selected = all.find(agent => agent.id === route.item);
   const shown = all.filter(a => (scope === 'all' || a.owner === workspace.actor)
-    && [a.title, a.owner, ownerNames.get(a.owner), a.capability].join(' ').toLocaleLowerCase().includes(query.trim().toLocaleLowerCase()));
-  const selected = route.item ? all.find(agent => agent.id === route.item) : undefined;
-  return <div className="split" data-has-detail={!!route.item}>
-    <aside className="split-list" aria-label="项目 Agent 列表">
-      <div className="list-header"><div className="actions">
-        {workspace.octopEnabled && <a className="text-button" href={routeFor(project.id, 'agents', undefined, 'library')}><Layers size={15} />专家与技能</a>}
-        <a className="text-button" href={routeFor(project.id, 'agents', undefined, 'devices')}><Cpu size={15} />项目设备</a>
-        <a className="text-button" href={routeFor(project.id, 'agents', undefined, 'budgets')}><ReceiptText size={15} />额度管理</a>
-      </div><Segments label="Agent 范围" items={[[ 'all', '项目 Agent' ], [ 'mine', '我负责的' ]]} value={scope} onChange={setScope} />
-      <SearchBox label="搜索 Agent 或负责人" value={query} onChange={search} /></div>
-      <div className="list-scroll">
-        {shown.map(agent => <a className="list-item entry-item" href={routeFor(project.id, 'agents', agent.id)} key={agent.id}
-          aria-current={selected?.id === agent.id ? 'page' : undefined}>
-          <Avatar value={agent.title} kind="agent" /><div><strong>{agent.title}</strong>
-            <div className="list-item-meta"><span>{ownerNames.get(agent.owner) ?? agent.owner}</span><Pill tone={agent.active ? 'green' : 'neutral'}>{agent.active ? '在岗' : '未启用'}</Pill></div></div>
-        </a>)}
-        {!shown.length && <Empty title={all.length ? '没有匹配的 Agent' : '此项目暂无 Agent'} icon={<Bot />} />}
-      </div>
-    </aside>
-    <div className="split-detail">
-      {route.item && <a className="mobile-back" href={routeFor(project.id, 'agents')}><ArrowLeft size={16} />Agent 列表</a>}
-      {selected ? <AgentDetail key={selected.id} agent={selected} {...props} />
-        : <div className="agent-overview"><div className="object-header"><div className="object-emblem"><Bot size={25} /></div><div><h1>项目 Agent</h1>
-          <p className="muted-text">{all.filter(a => a.active).length} 位在岗 · {all.length} 位已登记</p></div></div>
-          <div className="agent-roles">
-            <div><ShieldCheck size={18} /><div><strong>平台 Router</strong><p>管理员配置。负责路由建议与知识提炼，不在具体设备上执行。</p></div></div>
-            <div><Bot size={18} /><div><strong>个人 Agent</strong><p>你自己配置。处理个人代办、沉淀个人经验，在「我的会话」与你对话。</p></div></div>
-            <div><Cpu size={18} /><div><strong>Worker 设备</strong><p>设备主人接入。项目里的执行 Agent 通过设备真正干活，可随时插拔。</p></div></div>
-          </div>
-          {shown.length ? <div className="agent-cards">{shown.map(agent => <a key={agent.id} className="agent-card" href={routeFor(project.id, 'agents', agent.id)}>
-            <div className="agent-card-top"><Avatar value={agent.title} kind="agent" /><Pill tone={agent.active ? 'green' : 'neutral'}>{agent.active ? '在岗' : '未启用'}</Pill></div>
-            <h2>{agent.title}</h2><p>{agent.capability}</p><div className="agent-card-foot"><span>{ownerNames.get(agent.owner) ?? agent.owner} · {engineName(agent.engine)}</span><ChevronRight size={16} /></div>
-          </a>)}</div> : <Empty title={all.length ? '没有匹配的 Agent' : '等待项目配置执行成员'} icon={<Bot />} />}
-        </div>}
+    && [a.title, a.owner, names.get(a.owner), roles.get(a.function), a.capability].join(' ').toLocaleLowerCase().includes(query.trim().toLocaleLowerCase()));
+  if (route.item) return <div className="page-scroll" key={route.item}>
+    <div className="agent-directory agent-inspector">
+      <a className="text-button" href={routeFor(project.id, 'agents')}><ArrowLeft size={16} />项目 Agent</a>
+      {selected ? <AgentDetail key={selected.id} agent={selected} targets={targets} {...props} />
+        : <Empty title="这位 Agent 不在当前项目或你无权查看" />}
     </div>
   </div>;
+  return <div className="page-scroll" {...scroll}><section className="agent-directory" aria-label="项目 Agent 列表">
+    <div className="directory-top">
+      <h1>项目分工</h1>
+      <div className="actions">
+        {workspace.octopEnabled && <a className="text-button" href={routeFor(project.id, 'agents', undefined, 'library')}><Layers size={15} />专家与技能</a>}
+        <a className="text-button" href={routeFor(project.id, 'agents', undefined, 'devices')}><Cpu size={15} />项目设备</a>
+        <a className="text-button" href={routeFor(project.id, 'agents', undefined, 'budgets')}><ReceiptText size={15} />{project.maintain ? '额度管理' : '查看额度'}</a>
+        {project.maintain && <a className="text-button" href={routeFor(project.id, 'project', undefined, 'routing')}><Routing size={15} />调整分工</a>}
+      </div>
+    </div>
+    {(!!missing.length || !project.dispatch.length) && <div className="info-callout">
+      <AlertTriangle size={16} />
+      <span>{missing.length ? '暂无可接单的成员 · ' + missing.map(rule => label(rule) + '的' + (roles.get(rule.function) ?? '指定职责')).join('、')
+        : '还未安排默认牵头人。' + (all.length ? '发起时可自行选择。' : '可先在项目会话讨论。')}</span>
+    </div>}
+    {!!all.length && <div className="directory-filters">
+      <Segments label="Agent 范围" items={[[ 'all', '全部' ], [ 'mine', '我负责的' ]]} value={scope} onChange={setScope} />
+      <SearchBox label="搜索 Agent、职责或负责人" value={query} onChange={search} />
+    </div>}
+    {shown.map(agent => {
+      const duties = project.dispatch.flatMap(rule => rule.agent === agent.id ? [label(rule) + '牵头']
+        : rule.alternates?.includes(agent.id) ? [label(rule) + '后备'] : []);
+      const duty = roles.get(agent.function);
+      const roleText = [duty === agent.title ? '' : duty, ...duties].filter(Boolean).join(' · ');
+      const status = availability(agent, project.id, targets);
+      return <a className="directory-member" key={agent.id} href={routeFor(project.id, 'agents', agent.id)}>
+        <Avatar value={agent.title} kind="agent" />
+        <div className="directory-name"><strong>{agent.title}</strong><small>{names.get(agent.owner) ?? agent.owner} · {engineName(agent.engine)}</small></div>
+        <div className="directory-role">{roleText && <span>{roleText}</span>}<small>{agent.capability}</small></div>
+        <Pill tone={status.tone}>{status.text}</Pill>
+        <ChevronRight size={16} aria-hidden />
+      </a>;
+    })}
+    {!shown.length && <Empty title={all.length ? '没有匹配的 Agent' : '本项目还没有执行 Agent'} icon={<Bot />} action={all.length ? <Button variant="outline" onClick={() => { search(''); setScope('all'); }}>显示全部</Button>
+        : project.mayStart && <a className="text-button" href={routeFor(project.id, 'project')}>前往项目添加执行成员</a>} />}
+  </section></div>;
 }
 
 function engineName(engine: string) {
   return ({ codex: 'Codex', claude: 'Claude Code', cursor: 'Cursor', acp: 'ACP', command: '命令行', octop: 'Octop 只读专家' } as Record<string,string>)[engine] ?? engine;
 }
-function AgentDetail({ agent, project, workspace, route, openTask }: PageProps & { agent: Agent }) {
+function AgentDetail({ agent, project, workspace, route, openTask, targets }: PageProps & { agent: Agent; targets: ReturnType<typeof useExecutionTargets> }) {
+  const status = availability(agent, project.id, targets);
   const { run, busy } = useActions();
   const active = route.tab === 'receipts' || route.tab === 'memory' ? route.tab : 'profile';
   const mine = agent.kind === 'personal' && agent.owner === workspace.actor;
   const role = workspace.functions.find(f => f.id === agent.function);
-  const duties = project.dispatch.filter(rule => rule.agent === agent.id);
+  const duties = project.dispatch.filter(rule => rule.agent === agent.id || rule.alternates?.includes(agent.id));
   const assigned = useTickets({ project: project.id, agent: agent.id, limit: 12 }, active === 'profile', 5000).rows;
   const topics = project.topics.filter(topic => topic.consultants.includes(agent.id));
   return <div className="agent-detail">
     <header className="object-header"><div className="object-emblem"><Bot size={26} /></div>
       <div className="min-w-0"><h1>{agent.title}</h1><div className="object-meta">
-        <Pill tone={agent.active ? 'green' : 'neutral'}>{agent.active ? '在岗' : '未启用'}</Pill>
+        <Pill tone={status.tone}>{status.text}</Pill>
         <span>{agent.kind === 'personal' ? '成员执行 Agent' : '专项 Agent'}</span><span>所有者 {agent.owner}</span>
       </div></div>
-      {project.mayDispatch && agent.active && <Button size="sm" className="object-action" onClick={() => openTask({ agent: agent.id, personal: mine })}>
+      {project.mayDispatch && agent.activeProjects.includes(project.id) && <Button size="sm" className="object-action" onClick={() => openTask({ agent: agent.id, personal: mine })}>
         <Play />{mine ? '发起只读代办' : '发起委托'}</Button>}
     </header>
     <PageTabs label="Agent 详情" items={agentTabs} value={active} onChange={tab => go(project.id, 'agents', agent.id, tab)}>
@@ -98,12 +130,12 @@ function AgentDetail({ agent, project, workspace, route, openTask }: PageProps &
         <Section title="职责"><p>{agent.capability}</p>
           <dl className="facts"><dt>项目职责</dt><dd>{role?.title ?? agent.function}</dd></dl>
           {duties.map(rule => <div className="record-row" key={(rule.topic ?? '') + rule.function}>
-            <span>{project.topics.find(topic => topic.id === rule.topic)?.title ?? '项目默认牵头'}</span>
+            <span>{project.topics.find(topic => topic.id === rule.topic)?.title ?? '全项目'} · {rule.agent === agent.id ? '牵头' : '后备'}</span>
             {rule.decider && <small>决策人 {rule.decider}</small>}
           </div>)}
           {agent.canManage && <Button size="sm" variant="outline" disabled={busy}
-            onClick={() => void run(() => api('agent/' + agent.id, { active: !agent.active }), agent.active ? 'Agent 已停用' : 'Agent 已启用')}>
-            <ShieldCheck />{agent.active ? '暂停接单' : '启用接单'}
+            onClick={() => void run(() => api('agent/' + agent.id, { active: !agent.enabled }), agent.enabled ? '已在所有项目暂停接单' : '已恢复接单')}>
+            <ShieldCheck />{agent.enabled ? '暂停接单' : '启用接单'}{agent.projects.length > 1 && '（所有项目）'}
           </Button>}
         </Section>
         <Section title="运行与模型">
@@ -112,7 +144,7 @@ function AgentDetail({ agent, project, workspace, route, openTask }: PageProps &
             <dt>默认模型</dt><dd>{agent.model ?? '未配置'}</dd>
             <dt>执行位置</dt><dd>{agent.executionCapabilities.remote
               ? <a className="text-button" href={routeFor(project.id, 'agents', undefined, 'devices')}>查看项目执行设备</a>
-              : agent.executionCapabilities.available ? '工作台运行时' : agent.executionCapabilities.reason}</dd>
+              : agent.executionCapabilities.available ? '工作台主机' : agent.executionCapabilities.reason}</dd>
           </dl>
           {project.maintain && <a className="text-button" href={routeFor(project.id, 'project', undefined, 'routing')}>配置本项目的职责、主备模型与设备</a>}
         </Section>

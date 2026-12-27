@@ -28,6 +28,10 @@
     </div>
     <script nonce="WORKBENCH_STYLE_NONCE">
       (() => {
+        if (history.state?.contractorRecovering) {
+          const { contractorRecovering, ...rest } = history.state;
+          history.replaceState(rest, '');
+        }
         const panel = document.getElementById('startup-recovery');
         const show = () => { if (panel.isConnected) panel.hidden = false; };
         document.getElementById('startup-retry').addEventListener('click', () => location.reload());

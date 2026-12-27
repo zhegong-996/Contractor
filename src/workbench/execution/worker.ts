@@ -10,6 +10,7 @@ import { parseResult, workResultType } from './protocol.ts';
 type Entry = WorkerEntry & {
   session: string; launchedAt?: number; stopping?: number; stopReason?: 'cancelled' | 'timeout';
   told?: string; result?: Result; usageBaseline?: Usage; driver: 'contractor';
+  sendFailures?: number; retryAfter?: number;
 };
 const fixedShell = `umask 077
 out=$1
@@ -72,8 +73,8 @@ export function report(reading: Reading, reason?: Entry['stopReason'], adapter?:
       || !blocks.length && /^\s*```(?:agent-autoloop|contractor)/m.test(reading.text)) throw new Error('回执格式不一致');
     // An offline checker may print plain Markdown. Keep every line in the same
     // restricted result channel as a structured receipt, never in the status.
-    if (adapter === 'contractor-container' && !blocks.length && outcome === 'done') {
-      return parseResult({ outcome, summary: '容器已提交核对成果', ...evidence,
+    if ((adapter === 'contractor-container' || adapter === 'command') && !blocks.length && outcome === 'done') {
+      return parseResult({ outcome, summary: adapter === 'command' ? '已提交核对成果' : '容器已提交核对成果', ...evidence,
         events: [{ id: 'work-result', type: workResultType, detail: reading.text.trim() }] });
     }
     return parseResult({ ...payload, outcome, ...(outcome === 'failed' ? { error: first?.[2] || summary } : { summary: first?.[2] || summary }), ...evidence });
@@ -155,6 +156,9 @@ export function workerFactory(home: string, claudeProvider?: string): WorkerFact
         }
         const argv = adapter.command(turn);
         if (!argv.length || !existsSync(turn.cwd)) throw new Error('执行配置或工作目录不存在');
+        const env = job.agent.use === 'contractor-container'
+          ? (await import('../container-worker.ts')).containerEnvironment()
+          : environment(contextFile, job.agent.use === 'contractor-remote-claude');
         // A persisted launch intent without an exit proof is held for recovery. Never spawn that intent a second time.
         writeFileSync(file(entry, 'command-1.sh'), '', { mode: 0o600, flag: 'wx' });
         entry.turn = 1;
@@ -162,9 +166,7 @@ export function workerFactory(home: string, claudeProvider?: string): WorkerFact
         save(entry);
         const mark = 'contractor-run:' + entry.run + ':' + entry.attempt + ':' + entry.turn;
         const child = spawn('/bin/sh', ['-c', fixedShell, mark, file(entry, 'stdout-1.log'), file(entry, 'stderr-1.log'),
-          file(entry, 'exit-1'), file(entry, 'pid-1'), ...argv], { cwd: turn.cwd, env: job.agent.use === 'contractor-container'
-            ? { PATH: process.env.PATH, HOME: process.env.HOME, DOCKER_CONTEXT: process.env.DOCKER_CONTEXT }
-            : environment(contextFile, job.agent.use === 'contractor-remote-claude'), detached: true, stdio: 'ignore' });
+          file(entry, 'exit-1'), file(entry, 'pid-1'), ...argv], { cwd: turn.cwd, env, detached: true, stdio: 'ignore' });
         child.on('error', () => {
           if (!entry.pid) { entry.turn = 0; entry.result = { outcome: 'failed', error: '执行进程启动失败' }; save(entry); }
         });
@@ -254,7 +256,7 @@ export function workerFactory(home: string, claudeProvider?: string): WorkerFact
         const active = entries();
         for (const entry of active) await inspect(entry, false);
         for (const entry of active) {
-          if (!entry.result || !workerStopped(entry.run, entry.attempt, entry.token, home)) continue;
+          if (!entry.result || (entry.retryAfter ?? 0) > Date.now() || !workerStopped(entry.run, entry.attempt, entry.token, home)) continue;
           try {
             if (entry.result.session && entry.result.session !== entry.told) {
               // The signed result is authoritative if started acknowledgement was lost or the run has already settled.
@@ -265,7 +267,11 @@ export function workerFactory(home: string, claudeProvider?: string): WorkerFact
             }
             await hub.result(entry.run, entry.token, entry.result);
           } catch {
-            log('run ' + entry.run + ": couldn't hand in the result");
+            // Keep the exact signed receipt on disk and heartbeat the lease during transport failures.
+            entry.sendFailures = (entry.sendFailures ?? 0) + 1;
+            entry.retryAfter = Date.now() + Math.min(30_000, 500 * 2 ** Math.min(6, entry.sendFailures - 1));
+            save(entry);
+            if (entry.sendFailures === 1 || entry.sendFailures % 10 === 0) log('run ' + entry.run + ": couldn't hand in the result");
             continue;
           }
           unlinkSync(file(entry, 'entry.json'));

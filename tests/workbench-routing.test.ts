@@ -14,14 +14,22 @@ test('通用路由推送接单和执行决策，权限分离且旧进程退出�
   const markers = path.join(directory, 'markers');
   await mkdir(path.join(directory, 'console'));
   await writeFile(fixture, [
-    "import {appendFileSync,readFileSync} from 'node:fs';",
+    "import {appendFileSync,readFileSync,existsSync} from 'node:fs';",
     'const [markers, mode] = process.argv.slice(2);',
     "const context = JSON.parse(readFileSync(process.env.AGENT_AUTOLOOP_CONTEXT, 'utf8'));",
-    'const mark = (text) => appendFileSync(markers, text + "\\n");',
+    'const mark = text => appendFileSync(markers, JSON.stringify({ text, at: Date.now() }) + "\\n");',
     "const task = context.events.find(item => item.type === 'task.request');",
     "if (mode === 'lead' && task.detail.includes('需交接')) {",
-    "  process.on('SIGTERM', () => {mark('old-cancelling'); setTimeout(() => { mark('old-exiting'); process.exit(0); }, 1800);});",
-    "  mark('old-start'); setInterval(() => {}, 300);",
+    // Retain the delayed shutdown, but don't let a slow reader miss the
+    // in-flight state. Only the test fixture waits for this observation.
+    "  let stopping = 0;",
+    "  process.on('SIGTERM', () => {if (!stopping) {stopping = Date.now(); mark('old-cancelling');}});",
+    "  setInterval(() => {",
+    "    if (stopping && Date.now() >= stopping + 1800 && existsSync(markers + '.observed')) {",
+    "      mark('old-exiting'); process.exit(0);",
+    "    }",
+    "  }, 40);",
+    "  mark('old-start');",
     "} else if (mode === 'new') {",
     "  mark(context.events.some(item => item.type === 'task.handoff') ? 'new-with-handoff' : 'new-unrelated');",
     "  console.log('接续完成');",
@@ -46,6 +54,7 @@ test('通用路由推送接单和执行决策，权限分离且旧进程退出�
     kind: 'personal', execution: { kind: 'test', provider: 'fixture' }, engine: 'command', command: [process.execPath, fixture, markers, mode], function: 'verification',
     active: true, capability: '验证门店推荐理由', skill: '按当前委托核对验收口径' });
   const config = settingsSchema.parse({
+    executionRuntime: process.env.CONTRACTOR_TEST_EXECUTION === 'contractor' ? 'contractor' : 'autoloop',
     workbenchPublicUrl: 'https://workbench.example.test/',
     projects: [
       { id: 'store', title: '门店推荐理由', members: ['owner', 'maker', 'decider'], maintainers: ['owner'], decisionOwner: 'owner',
@@ -85,7 +94,10 @@ test('通用路由推送接单和执行决策，权限分离且旧进程退出�
     return await wait(() => work.resolveStart(actor, trigger) ?? undefined);
   };
   const assignmentCount = (id: string) => Number(db.prepare("SELECT json_array_length(value,'$.assignments') AS n FROM ticket WHERE id=?").get(id)?.n);
-  const record = () => readFile(markers, 'utf8').catch(() => '');
+  const record = async () => (await readFile(markers, 'utf8').catch((error: NodeJS.ErrnoException) => {
+    if (error.code === 'ENOENT') return '';
+    throw error;
+  })).split('\n').filter(Boolean).map(line => JSON.parse(line) as { text: string; at: number });
 
   const first = event('门店推荐理由要确认');
   assert.equal(work.receiveChannel(first).status, 'pending');
@@ -156,21 +168,30 @@ test('通用路由推送接单和执行决策，权限分离且旧进程退出�
   assert.equal(work.receiveChannel(held).status, 'pending');
   const { ticket: transfer } = work.resolveChannel('owner', held.trigger.id, { action: 'create' });
   assert.ok(transfer);
-  await wait(async () => (await record()).includes('old-start') || undefined);
+  await wait(async () => (await record()).find(row => row.text === 'old-start'));
   assert.throws(() => work.handoff('maker', transfer, { agent: 'replacement', reason: '接续' }), { status: 403 });
   const plan = work.handoff('owner', transfer, { agent: 'replacement', reason: '接续，按当前已核对的要求完成' });
   assert.equal(plan.runs.length, 1);
-  await wait(async () => (await record()).includes('old-cancelling') || undefined);
-  assert.equal(assignmentCount(transfer), 1);
-  assert.equal(work.detail('maker', transfer).work.agent, 'lead');
-  assert.ok(!(await record()).includes('new-with-handoff'));
+  const handoffLog = () => db.prepare("SELECT kind, at FROM workbench_audit WHERE ticket=? AND kind LIKE 'handoff.%' ORDER BY id")
+    .all(transfer).map(row => ({ kind: row.kind, at: Date.parse(String(row.at)) }));
+  try {
+    await wait(async () => (await record()).find(row => row.text === 'old-cancelling'));
+    assert.equal(assignmentCount(transfer), 1);
+    assert.equal(work.detail('maker', transfer).work.agent, 'lead');
+    assert.deepEqual(handoffLog().map(row => row.kind), ['handoff.requested']);
+    assert.deepEqual((await record()).map(row => row.text), ['old-start', 'old-cancelling']);
+  } finally {
+    await writeFile(markers + '.observed', 'ok');
+  }
   await wait(() => work.detail('maker', transfer).result);
   assert.equal(work.detail('maker', transfer).work.agent, 'replacement');
-  assert.deepEqual((await record()).trim().split('\n'), ['old-start', 'old-cancelling', 'old-exiting', 'new-with-handoff']);
+  const timeline = await record();
+  assert.deepEqual(timeline.map(row => row.text), ['old-start', 'old-cancelling', 'old-exiting', 'new-with-handoff']);
   assert.equal(assignmentCount(transfer), 2);
   assert.deepEqual(work.detail('maker', transfer).runs.map(run => run.state), ['cancelled', 'done']);
-  assert.deepEqual(db.prepare("SELECT kind FROM workbench_audit WHERE ticket=? AND kind LIKE 'handoff.%' ORDER BY id").all(transfer)
-    .map(row => row.kind), ['handoff.requested', 'handoff.old-exited', 'handoff.completed']);
+  const log = handoffLog();
+  assert.deepEqual(log.map(row => row.kind), ['handoff.requested', 'handoff.old-exited', 'handoff.completed']);
+  assert.ok(timeline[2]!.at <= log[1]!.at && log[1]!.at <= log[2]!.at && log[2]!.at <= timeline[3]!.at);
   assert.equal(work.handoff('owner', transfer, { agent: 'replacement', reason: '接续，按当前已核对的要求完成' }).to, 'replacement');
   assert.equal(assignmentCount(transfer), 2);
 });

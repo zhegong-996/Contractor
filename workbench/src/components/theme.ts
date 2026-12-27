@@ -10,7 +10,7 @@ export const palettes = {
   dark: {
     page: '#10161e', surface: '#18212c', ink: '#e6edf5', dim: '#b0bccb', placeholder: '#96a6b8',
     border: '#53667c', line: '#344354', muted: '#1d2835', hover: '#243141', pressed: '#2a394c',
-    primary: '#4384ee', link: '#9dc3ff', selected: '#233a59', ring: '#589bff40', onPrimary: '#07172c',
+    primary: '#76adff', link: '#9dc3ff', selected: '#233a59', ring: '#589bff40', onPrimary: '#07172c',
     danger: '#ff96a3', success: '#81d4a4', warning: '#edc476',
   },
 };
@@ -19,7 +19,7 @@ export function themeFor(mode: keyof typeof palettes): ThemeConfig {
   return {
     hashed: false, cssVar: { key: 'contractor' },
     token: {
-      colorPrimary: p.primary, colorLink: p.link, colorText: p.ink, colorTextSecondary: p.dim,
+      colorPrimary: p.primary, colorLink: p.link, colorLinkHover: p.link, colorLinkActive: p.link, colorText: p.ink, colorTextSecondary: p.dim,
       colorTextPlaceholder: p.placeholder, colorBorder: p.border, colorBorderSecondary: p.line,
       colorBgLayout: p.page, colorBgContainer: p.surface, colorBgElevated: p.surface,
       colorError: p.danger, colorSuccess: p.success, colorWarning: p.warning,

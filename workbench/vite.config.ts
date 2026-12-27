@@ -22,7 +22,7 @@ export default defineConfig({
       // The workbench serves only same-origin styles. Compile the selected component styles during build.
       load(id) {
         if (id !== '\0' + antStyles) return;
-        const includes = ['Alert', 'Avatar', 'Breadcrumb', 'Button', 'Card', 'Drawer', 'Empty', 'Input', 'Layout', 'Menu', 'Modal',
+        const includes = ['Alert', 'Avatar', 'Breadcrumb', 'Button', 'Card', 'Drawer', 'Dropdown', 'Empty', 'Input', 'Layout', 'Menu', 'Modal',
           'Tag', 'Pagination', 'Select', 'Spin', 'Table', 'Tabs', 'Tooltip', 'Upload'] as const;
         const styles = (config: typeof workbenchTheme) => extractStyle({
           includes: [...includes], customTheme: node => createElement(ConfigProvider, { theme: config }, node),

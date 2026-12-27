@@ -1,3 +1,7 @@
+import type { IntakeChoice } from './dispatch-workflow.ts';
+import { failedCases } from './product-verification.ts';
+import { projectInvitations } from './project-invitations.ts';
+import { acceptedChildEvidence } from './delegation-evidence.ts';
 import { ProjectActions, type ProjectAction } from './project-actions.ts';
 import { SourceEvents, aclChange, figmaChange, verifySourceKey, type Origin } from './source-events.ts';
 import { mergeRecall } from './semantic-recall.ts';
@@ -17,7 +21,7 @@ import { openAgentDirectory } from './agent-directory.ts';
 import { loadProjectDirectory, projectDirectory } from './project-directory.ts';
 import { acceptanceRules } from './acceptance-rules.ts';
 import { knowledgeGraph } from './knowledge-graph.ts';
-import { Delegations, delegationProposal, type Delegation } from './delegations.ts';
+import { DelegationDenied, Delegations, delegationProposal, type Delegation } from './delegations.ts';
 import { mkdir } from 'node:fs/promises';
 import path from 'node:path';
 import { Engine, key, runningAssignment, ticketStage, type Ticket, type Trigger } from '../../upstream/superagent/src/core/index.ts';
@@ -52,7 +56,7 @@ import { defaultChecks, DeliveryChangedError, deploymentState, referencesTicket,
   type GitHubIdentity, type GitHubIssue, type PullCheck } from './github-delivery.ts';
 import { checkpointAgent, entireCheckpoint } from './entire.ts';
 import { checkoutFor, commitDevelopment, developmentCheckout, developmentDiff, developmentFolder, developmentChanges, developmentSourceStatus, type DevelopmentTarget } from './development.ts';
-import { Iterations } from './iterations.ts';
+import { Iterations, reviewStamp } from './iterations.ts';
 import { ExecutionEvidence, type ModelSelection } from './execution-evidence.ts';
 import { processReview } from './process-review.ts';
 import { openRegressionReview, type ResultVersion, type regressionCaseInput, type regressionCompareInput } from './regression-review.ts';
@@ -65,18 +69,18 @@ import { openRoutines } from './routines.ts';
 import { openProjectPlans, projectPlansSchema } from './project-plans.ts';
 import { openFeedback } from './feedback.ts';
 import { openBudgetAlerts } from './budget-alerts.ts';
-import { approvalSubject, approveStage, mayApprove } from './approvals.ts';
+import { approvalComplete, approvalSubject, approveStage, mayApprove, syncApprovalDecisions } from './approvals.ts';
 import { openAssistantHarness } from './assistant-harness.ts';
 import { openWorkerHarness, type workerHarnessUpdate } from './worker-harness.ts';
 import { openPersonalAgents } from './personal-agent.ts';
 import { openPersonalConversations } from './personal-conversations.ts';
-import { executionReceipts } from './execution-receipts.ts';
+import { executionReceipts, receiptAdvice } from './execution-receipts.ts';
 import { TokenPoints, type PointLimit, type PointPolicy, type PointScope } from './token-points.ts';
 import { deliveryRequirements, deliveryTemplates, templateChecks, templateReview, verifyDeliveryTopic } from './delivery-template.ts';
 import { deliveryStages, stageBasisRevision } from './delivery-stages.ts';
 import { browserCheck, browserPlan, openProductVerification, type BrowserReceipt, type humanCheckInput, type productCaptureInput } from './product-verification.ts';
 import { openDeviceRouting, routedDevice, type deviceRouteInput } from './device-routing.ts';
-import type { z } from 'zod';
+import { ZodError, type z } from 'zod';
 import { OctopResources, type Expert, type ExpertSpec, type ExpertAuthority, type SkillRef } from './octop-resources.ts';
 import { isolateJob, exportCodeBundle, importRemoteCode, importIsolatedChanges, discardIsolation, cleanIsolationTemp, modelReceipt, codexCredentialReady, type Isolation } from './isolation.ts';
 import { SandboxProviderError } from './sandbox-provider.ts';
@@ -186,6 +190,7 @@ export async function openCollaboration(config: Settings, auth: ConsoleAuth, plu
     withdrawProjectAuthority,
     cancelRun: run => hub.cancel(run),
     reconcileProjectDecisions: (project, previous, successor) => reconcileProjectDecisions(project, previous, successor),
+    restoreReviews,
   });
   const { projectById, account, member, mayStart, maintain, platformRight, canManageAccounts, projectFor, createProject, exportProjectTemplate,
     addProjectMember, removeProjectMember, setProjectMemberRole, guardAccountWithdrawal, projectAccess, withdrawAccountAuthority,
@@ -223,7 +228,10 @@ export async function openCollaboration(config: Settings, auth: ConsoleAuth, plu
       links.settle(row.id);
       closeDecision('channel', row.id);
     }
-    return reconcileRemovedMember(project, person, grants);
+    const cancellations = reconcileRemovedMember(project, person, grants);
+    const paused = projectPlans.pauseForMember(project, person);
+    if (paused.length) audit(project.id, 'routine.member-paused', { member: person, routines: paused });
+    return cancellations;
   }
 
   function setProjectKnowledgeAccess(actor: string, id: string, hours: number) {
@@ -448,7 +456,7 @@ export async function openCollaboration(config: Settings, auth: ConsoleAuth, plu
   }
   const privateConsultationScope = (scope: string, actor: string) => scope + ':private:' + actor;
 
-  function conversationPage(actor: string, id: string, target: { topic?: string; ticket?: string; reply?: string },
+  function conversationPage(actor: string, id: string, target: { topic?: string; ticket?: string; reply?: string; message?: string },
     page: { limit?: number; before?: number } = {}) {
     const project = projectFor(id, actor);
     const scope = conversationScope(project, actor, target);
@@ -456,18 +464,55 @@ export async function openCollaboration(config: Settings, auth: ConsoleAuth, plu
     const privateScope = target.topic && !target.ticket ? privateConsultationScope(scope, actor) : scope;
     const message = privateConsultationVisible(reply, actor) ? reply?.consultation?.message : undefined;
     const limit = Math.min(100, Math.max(1, page.limit ?? 50));
-    const rows = (target.reply ? store.db.prepare(`SELECT rowid AS seq,id,actor,text,at FROM workbench_conversation_message
+    if (target.message && (target.reply || target.ticket)) throw new WorkbenchError('请从原会话定位消息。', 400);
+    const rows = (target.reply || target.message ? store.db.prepare(`SELECT rowid AS seq,id,actor,text,at,scope FROM workbench_conversation_message
       WHERE project=? AND scope IN (?,?)
-        AND NOT EXISTS (SELECT 1 FROM workbench_conversation_source s WHERE s.message=workbench_conversation_message.id) AND id=?`).all(id, scope, privateScope, message ?? '')
-      : store.db.prepare(`SELECT rowid AS seq,id,actor,text,at FROM workbench_conversation_message
+        AND NOT EXISTS (SELECT 1 FROM workbench_conversation_source s WHERE s.message=workbench_conversation_message.id) AND id=?`).all(id, scope, privateScope, target.message ?? message ?? '')
+      : store.db.prepare(`SELECT rowid AS seq,id,actor,text,at,scope FROM workbench_conversation_message
         WHERE project=? AND scope IN (?,?)
         AND NOT EXISTS (SELECT 1 FROM workbench_conversation_source s WHERE s.message=workbench_conversation_message.id) ${page.before === undefined ? '' : 'AND rowid<?'} ORDER BY rowid DESC LIMIT ?`)
-        .all(id, scope, privateScope, ...(page.before === undefined ? [] : [page.before]), limit + 1)) as (ReturnType<typeof conversationRows>[number] & { seq: number })[];
+        .all(id, scope, privateScope, ...(page.before === undefined ? [] : [page.before]), limit + 1)) as (ReturnType<typeof conversationRows>[number] & { seq: number; scope: string })[];
+    if (target.message && !rows.length) throw new WorkbenchError('这条消息已不可见。', 404);
     if (target.reply && (!target.topic || target.ticket || !rows.length)) throw new WorkbenchError('找不到这条主题回复。', 404);
     const next = rows.length > limit ? rows[limit - 1]!.seq : undefined;
-    const messages = rows.slice(0, limit).reverse().map(({ seq: _seq, ...row }) => {
+    const visibleRows = rows.slice(0, limit).reverse();
+    const linksByMessage = new Map<string, string[]>();
+    // Only query the current page of public messages. Never match a private consultation by project alone.
+    const publicIds = target.ticket ? [] : visibleRows.filter(row => row.scope === scope).map(row => row.id);
+    if (publicIds.length) {
+      const refs = store.db.prepare(`SELECT id,json_extract(value,'$.sourceMessage') AS source FROM workbench_ticket
+        WHERE json_extract(value,'$.sourceMessage') IN (SELECT value FROM json_each(?))
+          AND json_extract(value,'$.project')=? ORDER BY rowid DESC`).all(JSON.stringify(publicIds), project.id);
+      for (const ref of refs) {
+        const source = String(ref.source);
+        const items = linksByMessage.get(source) ?? [];
+        if (items.length < 6) items.push(String(ref.id));
+        linksByMessage.set(source, items);
+      }
+    }
+    const messages = visibleRows.map(({ seq: _seq, scope: messageScope, ...row }) => {
       const batch = target.topic && !target.ticket && store.db.prepare('SELECT tickets FROM workbench_topic_consultation WHERE message=?').get(row.id);
-      const message = row;
+      const isPrivate = messageScope !== scope;
+      const assigned = (linksByMessage.get(row.id) ?? []).flatMap(ticketId => {
+        const linked = store.tickets.get(ticketId);
+        const work = linked && workOf(linked.id);
+        if (!work || !linked || work.project !== project.id || work.topic !== target.topic || work.personal || work.consultation) return [];
+        const stopped = !!linked.ended && linked.ended.outcome !== 'completed';
+        const children = stopped ? [] : requiredChildProgress(actor, linked.id, work, project, true);
+        const next = children.find(item => !item.ready && item.owner) ?? children.find(item => !item.ready && !item.deferred);
+        const deferred = children.find(item => item.deferred);
+        // Keep the thread lightweight. Never copy a child result, reference, device or execution record here.
+        const progress = children.length ? {
+          total: children.length, ready: children.filter(child => child.ready).length,
+          next: next && { title: next.title, state: next.state, owner: next.owner },
+          deferred: deferred && { title: deferred.title, state: deferred.state },
+        } : undefined;
+        const review = !work.accepted && linked.ended?.outcome === 'completed'
+          && decisions.forTicket(linked.id).some(d => d.kind === 'acceptance' && decisionAllowed(d, d.member));
+        return [{ id: linked.id, title: linked.title, version: work.version ?? 1, accepted: !!work.accepted,
+          review, endReason: stopped ? linked.ended?.outcome : undefined, stage: ticketStage(linked).stage, progress }];
+      });
+      const message = { ...row, shareable: !target.ticket && !isPrivate, assigned };
       if (!batch) return { ...message, channel: 'web', consultations: undefined };
       const ids = JSON.parse(String(batch.tickets)) as string[];
       return { ...message, channel: 'web', consultations: ids.flatMap(id => {
@@ -502,7 +547,7 @@ export async function openCollaboration(config: Settings, auth: ConsoleAuth, plu
     return { rows: messages, next };
   }
 
-  function conversation(actor: string, id: string, target: { topic?: string; ticket?: string; reply?: string }) {
+  function conversation(actor: string, id: string, target: { topic?: string; ticket?: string; reply?: string; message?: string }) {
     return conversationPage(actor, id, target, { limit: 100 }).rows;
   }
 
@@ -677,7 +722,8 @@ export async function openCollaboration(config: Settings, auth: ConsoleAuth, plu
     const eligible = devices.list().filter(device => device.active && deviceAllowed(device, project, agent.id));
     const online = eligible.filter(device => deviceReady(device, agent.id));
     const candidates = online.length ? online : eligible;
-    if (candidates.length !== 1) throw new WorkbenchError('请为该 Agent 选择一个已登记的远程执行端。', 409);
+    if (!candidates.length) throw new WorkbenchError('尚无可用设备。请由 Agent 所有者在「我的 Worker」接入设备并授权本项目。', 409);
+    if (candidates.length > 1) throw new WorkbenchError('有多台可用设备，请选择本次接单的设备。', 409);
     return candidates[0]!.id;
   }
   const workPool = (work: Work): BudgetPool<'personal' | 'execution'> => work.personal
@@ -708,8 +754,18 @@ export async function openCollaboration(config: Settings, auth: ConsoleAuth, plu
     if (selection.topic && !topicsFor(project).some(topic => topic.id === selection.topic)) throw new WorkbenchError('未找到项目主题。', 404);
     const agent = selectAgent(project, selection.topic, selection.agent, selection.function, selection);
     const checkedAt = new Date().toISOString();
-    if (!agent) return { checkedAt, state: selection.agent && selection.agent !== 'auto' ? 'blocked' as const : 'waiting' as const,
-      issues: [{ kind: 'routing', reason: '暂无唯一的在岗牵头 Agent，委托可交项目维护人确认。' }] };
+    if (!agent) {
+      const candidates = config.agents.filter(candidate => isActive(candidate, project)
+        && (!selection.function || candidate.function === selection.function) && executionCapabilities(candidate).available);
+      const owner = intakeOwner(project);
+      const explicit = !!selection.agent && selection.agent !== 'auto';
+      const reason = explicit ? '所选 Agent 已无法承接这项工作，请重新选择。'
+        : !owner ? '项目没有可确认分工的维护人，请平台管理员核对成员权限。'
+        : candidates.length ? '尚未指定唯一负责人。由项目维护人确认分工后才会执行。'
+        : '项目还没有符合条件的 Agent。可先提交给维护人，接入并确认分工前不会执行或扣费。';
+      return { checkedAt, state: explicit || !owner || selection.target ? 'blocked' as const : 'waiting' as const,
+        issues: [{ kind: 'routing', reason, owner: owner ?? '平台管理员' }] };
+    }
     if (selection.personal && (agent.kind !== 'personal' || agent.owner !== actor || selection.target))
       throw new WorkbenchError('个人代办请选择本人的只读 Agent。', 403);
     const provider = agent.execution?.provider;
@@ -760,7 +816,12 @@ export async function openCollaboration(config: Settings, auth: ConsoleAuth, plu
     const pointIssue = !budgetIssue && points.admit(scopes, quote, true);
     if (pointIssue) issues.push({ kind: 'quota', reason: pointIssue });
     if (!mayDispatch(projectFor(id, actor), actor)) throw new WorkbenchError('项目权限已变化。', 403);
-    return { checkedAt, state: issues.length ? 'blocked' as const : waitingForDevice ? 'waiting-device' as const : 'ready' as const, issues,
+    const findings = issues.map(issue => ({ ...issue,
+      owner: issue.kind === 'quota' ? '额度管理员' : issue.kind === 'delivery' ? '项目维护人'
+        : issue.kind === 'model' && !issue.reason.includes('凭据') ? '模型管理员' : agent.owner }));
+    if (waitingForDevice && device) findings.push({ kind: 'offline', owner: device.owner,
+      reason: '所选设备离线。提交后会等待原设备上线，不会在别处重复派工。' });
+    return { checkedAt, state: issues.length ? 'blocked' as const : waitingForDevice ? 'waiting-device' as const : 'ready' as const, issues: findings,
       agent: { id: agent.id, name: agent.title, owner: agent.owner }, model, modelCatalogAt, provider,
       device: device ? { id: device.id, name: device.name } : capability.available && !capability.remote && !issues.some(issue => issue.kind === 'device')
         ? { name: '工作台运行时' } : undefined,
@@ -824,6 +885,7 @@ export async function openCollaboration(config: Settings, auth: ConsoleAuth, plu
     owner: intakeOwner, mayStart, decisionAllowed,
   });
 
+  const invitations = projectInvitations(store, directory, decisions, { askHuman, closeDecision });
   const engineering = engineeringDecisions(store.db, {
     notify(project, ticket, subject, recipient, returned, direction) {
       const title = direction === 'handover'
@@ -881,6 +943,7 @@ export async function openCollaboration(config: Settings, auth: ConsoleAuth, plu
   function decisionAllowed(decision: HumanDecision, actor: string) {
     const project = projectById.get(decision.project);
     if (!project || decision.closedAt || decision.member !== actor || !mayStart(project, actor)) return false;
+    if (decision.kind === 'membership') return invitations.allowed(actor, decision.subject);
     if (decision.kind === 'budget') {
 
       if (!maintain(project, actor)) return false;
@@ -888,12 +951,7 @@ export async function openCollaboration(config: Settings, auth: ConsoleAuth, plu
         ?? poolBlock(platformPool);
       return !!issue && decision.subject === key('budget', project.id, issue);
     }
-    if (decision.kind === 'feedback') {
-      const day = decision.subject.split(':').at(-1);
-      if (!maintain(project, actor) || !day || !/^\d{4}-\d{2}-\d{2}$/.test(day)) return false;
-      const cycle = feedback.cycle(project.id);
-      return cycle?.state === 'considered' && cycle.subject === decision.subject;
-    }
+    if (decision.kind === 'feedback') return maintain(project, actor) && !!visibleFeedback(project, actor, decision.subject).length;
     if (decision.kind === 'channel') {
       const event = links.getPending(decision.subject);
       return !!event && mayReviewChannel(project, actor, event);
@@ -909,15 +967,17 @@ export async function openCollaboration(config: Settings, auth: ConsoleAuth, plu
     }
     if (decision.kind === 'approval') {
       const approvals = work.approvals;
-      const output = readableOutput(ticket.id);
-      if (!approvals || !output || approvals.revision !== output.revision || approvals.completedAt) return false;
-      const stage = project.approvals?.[approvals.stage];
-      return !!stage && mayApprove(project, approvals, actor)
+      if (!approvals || approvals.completedAt || work.accepted || ticket.ended?.outcome !== 'completed') return false;
+      const output = currentOutputView(actor, ticket.id, work).output;
+      if (!output || approvals.revision !== output.revision || (output.version ?? 1) !== (work.version ?? 1)) return false;
+      if (work.development && (codeDeliveryState(ticket, work)?.state !== 'ready' || !stagedProductReady(ticket.id, work, output))) return false;
+      return mayApprove(project, approvals, actor)
         && decision.subject === approvalSubject(ticket.id, approvals.revision, approvals.stage);
     }
     if (decision.kind === 'acceptance') {
-      const output = readableOutput(ticket.id);
-      if (engineering.pending(ticket.id, decisionStamp(work))) return false;
+      const output = currentOutputView(actor, ticket.id, work).output;
+      if (!output?.text.trim() || (output.version ?? 1) !== (work.version ?? 1) || !mayStart(project, actor)) return false;
+      if (!approvalComplete(work, project, output.revision) || engineering.pending(ticket.id, decisionStamp(work))) return false;
       if (acceptanceAssignee(work) !== actor || work.accepted || ticket.ended?.outcome !== 'completed' || !output) return false;
       if (delegations.pending(ticket.id, work.version ?? 1) || missingRequiredDelegation(ticket.id, work)
         || !delegationResultsCurrent(ticket.id, work)) return false;
@@ -960,6 +1020,32 @@ export async function openCollaboration(config: Settings, auth: ConsoleAuth, plu
       && cardsFor(ticket.id).some(card => card.id === decision.card && canReadQuestion(actor, ticket.id, work, card));
     return maintain(project, actor);
   }
+  const dutyTitle = (id: string) => config.functions.find(item => item.id === id)?.title ?? id;
+  function actionableDecision(item: HumanDecision) {
+    const row = item.kind === 'intake' && delegations.get(item.subject);
+    return !row || waitingForDuties(row).length === 0;
+  }
+
+  // Derive choices from the same project, duty, repository and ancestry as the commit path.
+  // This is a preview only. The transaction still rechecks the chosen Agent and dependencies.
+  function intakeChoices(project: Project, request: Start, delegation?: Delegation) {
+    const rule = delegation && delegationRule(project, delegation);
+    if (delegation && (!rule || digest(rule) !== delegation.policy || !delegationSourcesCurrent(delegation))) return [];
+    const repo = rule?.repository;
+    const target = deliveryTargets(project).find(ref => repo ? ref.externalId.toLowerCase() === repo.toLowerCase()
+      : request.target && resourceView(project.id, ref).ref === request.target);
+    if ((repo || request.target) && !target?.execution) return [];
+    const chain = new Set<string>();
+    for (let id = delegation?.parent; id; id = workOf(id)?.parent) {
+      const work = workOf(id);
+      if (!work || chain.has(work.agent)) return [];
+      chain.add(work.agent);
+    }
+    return config.agents.filter(agent => !chain.has(agent.id) && isActive(agent, project)
+      && (!request.function || agent.function === request.function) && executionCapabilities(agent).available
+      && (!target || !!target.execution && executionCapabilities(agent).code && authorizesDevelopment(project, {
+        repository: target.externalId, base: target.execution.base, paths: target.execution.paths }, agent.owner))).map(agent => agent.id);
+  }
   function needsYou(actor: string) {
     return decisions.pending(actor).filter(decision => decisionAllowed(decision, actor)).map(decision => {
       const card = decision.card && cardsFor(decision.ticket!).find(item => item.id === decision.card);
@@ -974,8 +1060,19 @@ export async function openCollaboration(config: Settings, auth: ConsoleAuth, plu
         ? store.tickets.get(decision.ticket)?.title : undefined;
       const version = ticketTitle && decision.ticket ? workOf(decision.ticket)?.version ?? 1 : undefined;
       const acceptanceRevision = version && decision.kind === 'acceptance' && decision.ticket ? outputFor(decision.ticket)?.revision : undefined;
-      const waiting = delegation ? waitingForDuties(delegation).map(duty => config.functions.find(f => f.id === duty)?.title ?? duty) : [];
-      return { ...decision, ticketTitle, version, acceptanceRevision, waiting,
+      const reports = decision.kind === 'feedback' ? visibleFeedback(projectById.get(decision.project)!, actor, decision.subject) : undefined;
+      // Only the viewer who can still act on this version should receive its request or answer.
+      const engineeringItem = decision.ticket && (decision.kind === 'engineering-request' || decision.kind === 'engineering-return')
+        ? engineering.view(actor, engineeringScope(actor, store.tickets.get(decision.ticket)!, workOf(decision.ticket)!,
+            projectById.get(decision.project)!)).records.find(row => row.id === decision.subject && !row.stale)
+        : undefined;
+      const waiting = delegation ? waitingForDuties(delegation).map(dutyTitle) : [];
+      const eligibleAgents = request && intakeChoices(projectById.get(decision.project)!, request, delegation);
+      const delegationTitle = delegation && delegationRule(projectById.get(decision.project)!, delegation)?.scope?.title;
+      return { ...decision, ticketTitle, version, acceptanceRevision, waiting, actionable: !waiting.length, eligibleAgents, reports,
+        ...(delegationTitle && { title: delegationTitle + (waiting.length ? '' : ' · 确认分派') }),
+        ...(engineeringItem && { detail: engineeringItem.canReceive ? engineeringItem.answer : engineeringItem.question }),
+        ...(reports && { title: '交付改进建议', detail: reports.length + ' 份成果需要核对' }),
         ...(issue ? { detail: issue.detail } : waiting.length ? { detail: '等待前置验收 · ' + waiting.join('、') } : {}),
         ...(channel && { request: { text: channel.request.request, topic: channel.request.topic, sender: channel.member,
           url: channel.request.trigger.url ?? channel.request.origin.url, reference: visibleReference(channel.request.reference, actor),
@@ -1602,7 +1699,8 @@ export async function openCollaboration(config: Settings, auth: ConsoleAuth, plu
     engine.inputsDelivered(ticketId, assignmentId!, ticket!.undelivered);
   });
 
-  function mirror(id: number) {
+  function mirror(id: number, draft?: Pick<ReceiptDraft, 'blocked' | 'delegationIssue'>) {
+    const blocked = draft?.blocked;
     const run = hub.run(id);
     const ticket = run && store.tickets.get(ticketOfLane(run.lane));
     const work = ticket && workOf(ticket.id);
@@ -1620,14 +1718,17 @@ export async function openCollaboration(config: Settings, auth: ConsoleAuth, plu
         : run.summary?.trim();
     store.atomic(() => {
       closeAnsweredCards(ticket.id);
-      if (!usable(ticket.id, manifest.sources) || !workerHarnessCurrent(work, manifest)) {
+      if (!usable(ticket.id, manifest.sources) || !workerHarnessCurrent(work, manifest) || !childResultsUsable(manifest)) {
         reportBlocked(ticket.id, work, '资料授权已变化，执行结果已隔离', 'source-changed');
         return;
       }
       const unread = ticket.inputs.flatMap(input => input.kind === 'trigger' && input.deliveredTo === assignment.id
         && !input.readAt ? [input.id] : []);
       engine.inputsRead(ticket.id, unread);
-      if (pending.length) {
+      if (blocked) {
+        reportBlocked(ticket.id, work, receiptAdvice(blocked, draft.delegationIssue), blocked);
+        audit(ticket.id, 'run.blocked', { run: id, attempt, reason: blocked, issue: draft.delegationIssue });
+      } else if (pending.length) {
         const first = pending[0]!;
         const project = projectById.get(work.project)!;
         const decider = executionDecider(project, work);
@@ -1676,17 +1777,8 @@ export async function openCollaboration(config: Settings, auth: ConsoleAuth, plu
         if (work.development) notifyCodeDelivery(finished, work);
         else {
           const project = projectById.get(work.project)!;
-          const approvals = project.approvals;
-          if (approvals?.length) {
-            const first = approvals[0]!;
-            saveWork(ticket.id, { ...work, approvals: { revision: result.revision, stage: 0, history: [] } });
-            for (const approver of first.members) {
-              askHuman(project, { kind: 'approval', subject: approvalSubject(ticket.id, result.revision, 0),
-                title: '第 ' + (work.version ?? 1) + ' 版等待审批 · ' + first.title, ticket: ticket.id,
-                detail: '审批通过后进入验收。' + (first.requireAll ? '本阶段需全部审批人同意。' : '任一审批人同意即通过本阶段。') }, approver);
-            }
-          } else {
-            const acceptance = askHuman(project, { kind: 'acceptance', subject: acceptanceSubject(ticket.id),
+          if (!awaitingApproval(project, ticket.id, work, result)) {
+            askHuman(project, { kind: 'acceptance', subject: acceptanceSubject(ticket.id),
               title: '第 ' + (work.version ?? 1) + ' 版交付待验收', ticket: ticket.id }, acceptanceAssignee(work));
           }
         }
@@ -1828,7 +1920,7 @@ export async function openCollaboration(config: Settings, auth: ConsoleAuth, plu
       engine.attach(id, marker, '本版交付前修正');
       const reopened = store.tickets.get(id)!;
       if (reopened.ended) throw new WorkbenchError('原工单未能接续。', 409);
-      saveWork(id, { ...work, localRetry, lane: id + ':' + reopened.assignments.at(-1)!.id });
+      saveWork(id, { ...work, localRetry, approvals: undefined, lane: id + ':' + reopened.assignments.at(-1)!.id });
       audit(id, 'delivery.local-retry', { actor, version, revision: input.revision, ...localRetry });
       return { version };
     });
@@ -1873,7 +1965,7 @@ export async function openCollaboration(config: Settings, auth: ConsoleAuth, plu
     store.atomic(() => {
         settleRun(ticketOfLane(draft.lane), run, attempt, outcome.outcome, usage, manifestFor(run, attempt), model, draft.stop,
           outcome.notLaunched === true);
-        mirror(run);
+        mirror(run, draft);
       receiptJournal.complete(draft, answer);
     });
   }
@@ -1885,7 +1977,7 @@ export async function openCollaboration(config: Settings, auth: ConsoleAuth, plu
     const project = work && projectById.get(work.project);
     const manifest = manifestFor(run, attempt);
     return !!work && !!project && mayRun(store.tickets.get(ticket), work) && lane === activeLane(ticket)
-      && !!manifest && topicRunCurrent(ticket, work, manifest) && usable(ticket, manifest.sources) && workerHarnessCurrent(work, manifest)
+      && !!manifest && childResultsUsable(manifest) && topicRunCurrent(ticket, work, manifest) && usable(ticket, manifest.sources) && workerHarnessCurrent(work, manifest)
       && modelRouteCurrent(project, work.agent, workModelPurpose(work), manifest.actor?.modelRoute);
   }
   const receipts = executionReceipts(receiptJournal, hub, applyReceipt, receiptAuthorityCurrent);
@@ -2105,6 +2197,12 @@ export async function openCollaboration(config: Settings, auth: ConsoleAuth, plu
         || recoveringDelegations(work) && event === key('recovery-summary', a.id));
       const childResults = delegations.list(ticket.id).filter(row => row.version === (work.version ?? 1)
         && job.context.events.some(event => resultEventMatches(event.id, row.resultEvent)));
+      const approved = new Map(childResults.map(row => [row.id, delegationResult(row)]));
+      if (childResults.some(row => !approved.get(row.id))) {
+        cancelUnstarted(job, ticket.id, '子任务的验收版本或资料授权已经变化');
+        reportBlocked(ticket.id, work, '请复核已变化的子任务，再继续汇总。', 'source-changed');
+        return {};
+      }
       const decisionInputs = [...(priorAllowed && priorOutput ? [{ ticket: ticket.id, revision: priorOutput.revision }] : []),
         ...childResults.flatMap(row => row.child && row.result ? [{ ticket: row.child, revision: row.result.revision }] : [])].filter(ref => {
           const output = outputByRevision(ref.ticket, ref.revision);
@@ -2123,7 +2221,7 @@ export async function openCollaboration(config: Settings, auth: ConsoleAuth, plu
             return { ...event, detail: '原工单开启了下一版。请依据本轮选定的资料重新核对。' };
           const results = childResults.filter(row => resultEventMatches(event.id, row.resultEvent));
           if (results.length) return { ...event, id: results[0]!.resultEvent!, type: 'task.child-results',
-            detail: JSON.stringify(results.map(row => delegationResult(row))) };
+            detail: JSON.stringify(results.map(row => approved.get(row.id))) };
           return event;
         });
       const followups = links.recent(ticket.id, project.id).flatMap(({ member: author, request }) => {
@@ -2162,8 +2260,9 @@ export async function openCollaboration(config: Settings, auth: ConsoleAuth, plu
         return '\n已授权共享技能 ' + skill.title + ' · ' + ref.revision + '\n' + skill.instructions;
       }).join('\n');
       for (const ref of work.octop?.skills ?? []) octop.recordUse(ref.id, ref.revision, ticket.id);
-      const fullResult = !work.consultation && !development && (agent.engine === 'codex' || agent.engine === 'claude'
-        || agent.engine === 'acp' || agent.execution?.kind === 'container');
+      const fullResult = !work.consultation && (agent.engine === 'command' && config.executionRuntime === 'contractor'
+        || !development && (agent.engine === 'codex' || agent.engine === 'claude'
+          || agent.engine === 'acp' || agent.execution?.kind === 'container'));
       const prompt = executionPrompt({ agent, skillText, consultation: !!work.consultation,
         required: work.consultation?.requiredKnowledge, continuation, development, retry, hasKnowledge: entries.length > 0, fullResult,
         workerAdditions: workerContext?.text,
@@ -2229,7 +2328,7 @@ export async function openCollaboration(config: Settings, auth: ConsoleAuth, plu
         ...(workerContext && { workerHarness: workerContext.stamp }),
         ...(work.consultation && { consultationReply: true }),
         ...(fullResult && { fullResult: true as const }),
-        ...(childResults.some(row => row.sources.some(ref => ref.access)) && { childResults: childResults.map(row => row.id) }),
+        ...(childResults.length > 0 && { childResults: childResults.map(row => row.id) }),
         ...(loadedDecisions.length && { engineeringDecisions: loadedDecisions.map(r => r.id) }),
         decisionInputs,
         confirmations: confirmed.map(card => card.id), codeState: changes, topic: work.topic ?? null,
@@ -2392,20 +2491,24 @@ export async function openCollaboration(config: Settings, auth: ConsoleAuth, plu
       }
       const proposals = outcome.events?.filter(event => protocolMatches(event.type, 'contractor.delegate')) ?? [];
       if (outcome.events) outcome = { ...outcome, events: outcome.events.filter(event => !protocolMatches(event.type, 'contractor.delegate')) };
-      if (ok() && !workOf(ticketId)?.consultation && ['done', 'nothing'].includes(outcome.outcome)) {
-        for (const event of proposals) {
-          try { queueDelegation(ticketId, id, attempt, event.id, event.detail, manifest!); }
-          catch {
-            outcome = { ...outcome, ask: [...(outcome.ask ?? []), { title: '子任务未获准，需要核对委托范围',
-              text: '请检查项目职责规则、子任务数量与资料权限，再决定是否重新提出。', options: ['核对后继续'],
-              key: 'delegation-scope-review' }] };
-            deniedResolutions.push({ card: 0, reason: '转委托范围或依据未通过核对' });
-          }
+      let blocked: ReceiptDraft['blocked'];
+      let delegationIssue: ReceiptDraft['delegationIssue'];
+      if (proposals.length && ok() && !workOf(ticketId)?.consultation && ['done', 'nothing'].includes(outcome.outcome)) {
+        try {
+          // Reject the entire proposal batch. Never leave earlier siblings waiting for approval on a blocked attempt.
+          store.atomic(() => {
+            for (const event of proposals) queueDelegation(ticketId, id, attempt, event.id, event.detail, manifest!);
+          });
+        } catch (error) {
+          if (error instanceof DelegationDenied) delegationIssue = error.issue;
+          else if (error instanceof ZodError || error instanceof SyntaxError) delegationIssue = 'invalid';
+          else if (!(error instanceof WorkbenchError)) throw error;
+          blocked = 'delegation-rejected';
         }
       }
       const stop = remoteStop && { state: remoteStop.state, usageCoverage: remoteStop.usageCoverage };
       return receipts.submit({ run: id, attempt, lane, issued, outcome, usage: result.usage, model: reportedModel,
-        stop, rejected: deniedResolutions }, token, original);
+        stop, blocked, delegationIssue, rejected: deniedResolutions }, token, original);
     },
   } satisfies WorkerHub;
   const worker = createWorker({ name: nativeWorker, wait: 0, capacity: config.executionRuntime === 'contractor' ? config.localConcurrency ?? 1 : 1, hub: workerHub, log(message) {
@@ -2468,7 +2571,7 @@ export async function openCollaboration(config: Settings, auth: ConsoleAuth, plu
     if (engine === 'command' || reported.verification === 'session-reported' && reported.reported === reported.requested) return usage;
   }
 
-  const { start, resolveIntake } = openDispatchWorkflow(store, engine, octop, delegations, {
+  const { start, resolveIntake, previewMemory } = openDispatchWorkflow(store, engine, octop, delegations, {
     projectFor, mayStart: mayDispatch, maySetPriority: (p, a) => allowsAction(p, a, 'priority'),
     observeWeb: (p, event, topic) => recordInbound(p.id, 'web', event, topic),
     maintain, ticketFor, topicsFor, selectAgent, selectMaterials, relatedMemory, views, deliveryTargets,
@@ -2542,7 +2645,7 @@ export async function openCollaboration(config: Settings, auth: ConsoleAuth, plu
         const at = new Date().toISOString();
         iterations.record(target.id, { version: current.version ?? 1, revision: output.revision, kind: 'withdrawn', actor, at, reason });
         closeAcceptance(target.id);
-        saveWork(target.id, { ...current, ...next, accepted: undefined, handoff: undefined, executionBlock: undefined,
+        saveWork(target.id, { ...current, ...next, accepted: undefined, approvals: undefined, handoff: undefined, executionBlock: undefined,
           version: (current.version ?? 1) + 1, continuation: { id: marker, actor, reason, at, previous: output.revision, recheck: true } });
         engine.receive({ id: marker, source: 'web', actor: { source: 'web', id: actor }, human: true, addressed: 'direct',
           threads: [{ source: 'web', id: marker }], at, text: reason, meta: { project: work.project, recheckRevision: output.revision } });
@@ -2612,7 +2715,8 @@ export async function openCollaboration(config: Settings, auth: ConsoleAuth, plu
     if (recoveringDelegations(work)) return;
     const project = projectById.get(work.project)!;
     const requested = delegationProposal.parse(JSON.parse(json));
-    const rule = requireValue(delegationRule(project, { agent: work.agent, proposal: requested }), '当前 Agent 没有该职责的转委托规则');
+    const rule = delegationRule(project, { agent: work.agent, proposal: requested });
+    if (!rule) throw new DelegationDenied('rule');
     const scope = rule.scope;
     if (expand && scope && project.delegations.some(node => node.from === work.agent && node.after?.length)) {
       // A proposal activates the configured graph, never arbitrary model-supplied edges or grants.
@@ -2628,19 +2732,19 @@ export async function openCollaboration(config: Settings, auth: ConsoleAuth, plu
     const id = key('agent-delegation', parent, String(work.version ?? 1), scope ? requested.function : nonce);
     const previous = delegations.get(id);
     if (previous) {
-      if (digest(previous.proposal) !== digest(proposal)) throw new WorkbenchError('同一转委托标识的内容已变化，请先由负责人处理原建议');
+      if (digest(previous.proposal) !== digest(proposal)) throw new DelegationDenied('duplicate');
       return;
     }
     const sources = scope ? manifest.sources.filter(source => scope.material.includes(source.id)) : manifest.sources;
-    if (scope && scope.material.length !== sources.length) throw new WorkbenchError('子任务资料未包含在本轮主单授权范围内');
+    if (scope && scope.material.length !== sources.length) throw new DelegationDenied('scope');
     if (!scope?.allowRestricted && sources.some(source => knowledge.get(source.id, source.revision)?.visibility !== 'project'))
-      throw new WorkbenchError('转委托涉及受限资料，需要负责人先明确子任务的资料授权');
-    if (!delegationSourcesCurrent({ parent, sources })) throw new WorkbenchError('转委托依据已失效');
+      throw new DelegationDenied('restricted');
+    if (!delegationSourcesCurrent({ parent, sources })) throw new DelegationDenied('stale');
     const existing = delegations.list(parent).filter(row => row.version === (work.version ?? 1));
-    if (existing.length >= rule.maxChildren) throw new WorkbenchError('本版子任务数量已达项目配置上限');
+    if (existing.length >= rule.maxChildren) throw new DelegationDenied('capacity');
     let depth = 1;
     for (let ancestor = work.parent; ancestor; ancestor = workOf(ancestor)?.parent) {
-      if (++depth > rule.maxDepth) throw new WorkbenchError('转委托已达项目配置的深度上限');
+      if (++depth > rule.maxDepth) throw new DelegationDenied('depth');
     }
     const owner = agentById.get(work.agent)!.owner;
     const row: Delegation = { id, parent, version: work.version ?? 1, run, attempt, agent: work.agent, owner,
@@ -2656,7 +2760,7 @@ export async function openCollaboration(config: Settings, auth: ConsoleAuth, plu
     });
   }
 
-  function resolveDelegation(actor: string, row: Delegation, decision: { action: 'create'; agent?: string } | { action: 'dismiss' }) {
+  function resolveDelegation(actor: string, row: Delegation, decision: IntakeChoice) {
     const { ticket, work, project } = ticketFor(row.parent, actor);
     if (!maintain(project, actor)) throw new WorkbenchError('由项目维护人确认转委托。', 403);
     if (row.state !== 'proposed') return { ticket: row.child };
@@ -2679,7 +2783,7 @@ export async function openCollaboration(config: Settings, auth: ConsoleAuth, plu
         addressed: 'direct', at: new Date().toISOString(), threads: [{ source: 'workbench-case', id: row.id }],
         text: row.proposal.request, meta: { confirmedBy: actor, delegatedVia } };
       child = start(row.requester, { project: project.id, title: row.proposal.title, request: row.proposal.request,
-        function: row.proposal.function, agent: agent.id, parent: row.parent, topic: work.topic, nonce: row.id,
+        function: row.proposal.function, agent: agent.id, device: decision.device, parent: row.parent, topic: work.topic, nonce: row.id,
         material: row.sources.map(source => source.id), priority: work.priority,
         ...(target && { target: resourceView(project.id, target).ref }) }, trace, true).ticket;
       requireValue(child, '子工单尚未建立。', 409);
@@ -2754,7 +2858,15 @@ export async function openCollaboration(config: Settings, auth: ConsoleAuth, plu
       || !usable(row.child!, output.sources, new Set(), outputReader(output, child))
       || !output.sources.every(source =>
       row.sources.some(ref => ref.id === source.id && ref.revision === source.revision))) return;
-    return { child: row.child, function: row.proposal.function, ...result, summary: output.text.slice(0, 3000) };
+    const accepted = iterations.get(row.child!, result.revision, 'accepted');
+    if (!accepted || accepted.version !== result.version || accepted.commit !== result.commit) return;
+    const citations = (output.cited ?? []).flatMap(ref => {
+      if (!output.sources.some(source => source.id === ref.id && source.revision === ref.revision)) return [];
+      const entry = knowledge.get(ref.id, ref.revision);
+      return entry ? [{ ...ref, title: entry.title, source: entry.source }] : [];
+    });
+    return acceptedChildEvidence({ child: row.child!, duty: row.proposal.function, output, accepted, citations,
+      url: acceptanceUrl(parent.project, row.child!, result.revision) });
   }
 
   function delegationResultsCurrent(id: string, work: Work) {
@@ -3029,6 +3141,37 @@ export async function openCollaboration(config: Settings, auth: ConsoleAuth, plu
     if (evidence) return ['pr-conflict', id, evidence.repoId, evidence.pr, output.revision, deliveryEvidence.conflict(id, evidence)].join(':');
     return key('delivery-issue', id, output.revision, issue);
   }
+  function awaitingApproval(project: Project, id: string, work: Work, result: Output) {
+    if (work.accepted || work.consultation || approvalComplete(work, project, result.revision)) return false;
+    const existing = work.approvals;
+    const approvals = existing?.revision === result.revision ? existing : { revision: result.revision, stage: 0, history: [] };
+    if (approvals !== existing) saveWork(id, { ...work, approvals });
+    syncApprovalDecisions(decisions, askHuman, project, id, work.version ?? 1, approvals);
+    return true;
+  }
+
+  // Restore only work the returning reviewer can still read and act on. A
+  // project role change never re-grants access to a restricted source.
+  function restoreReviews(project: Project, actor: string) {
+    if (!mayStart(project, actor)) return;
+    const rows = store.db.prepare(`SELECT id FROM workbench_ticket
+      WHERE json_extract(value,'$.project')=? AND json_extract(value,'$.accepted') IS NULL
+        AND json_extract(value,'$.consultation') IS NULL`).all(project.id);
+    for (const row of rows) {
+      const id = String(row.id), ticket = store.tickets.get(id), work = workOf(id);
+      if (!work || ticket?.ended?.outcome !== 'completed') continue;
+      if (acceptanceAssignee(work) !== actor && !project.approvals?.[work.approvals?.stage ?? 0]?.members.includes(actor)) continue;
+      const output = currentOutputView(actor, id, work).output;
+      if (!output || !readableOutput(id) || (output.version ?? 1) !== (work.version ?? 1)) continue;
+      if (work.development && (codeDeliveryState(ticket, work)?.state !== 'ready' || !stagedProductReady(id, work, output))) continue;
+      if (awaitingApproval(project, id, work, output) || acceptanceAssignee(work) !== actor) continue;
+      if (decisions.forTicket(id).some(item => item.kind === 'acceptance' && item.member === actor && decisionAllowed(item, actor))) continue;
+      if (work.development) notifyCodeDelivery(ticket, work);
+      else askHuman(project, { kind: 'acceptance', subject: acceptanceSubject(id), ticket: id,
+        title: '第 ' + (work.version ?? 1) + ' 版交付待验收' }, actor);
+    }
+  }
+
   function notifyCodeDelivery(ticket: Ticket, work: Work) {
     const status = codeDeliveryState(ticket, work);
     if (!status) return;
@@ -3041,6 +3184,7 @@ export async function openCollaboration(config: Settings, auth: ConsoleAuth, plu
     const project = projectById.get(work.project)!;
     const title = '第 ' + (work.version ?? 1) + ' 版';
     if (status.state === 'ready' && readableOutput(ticket.id) && stagedProductReady(ticket.id, work, output)) {
+      if (awaitingApproval(project, ticket.id, work, output)) return;
       const subject = codeAcceptanceSubject(ticket.id, output);
       const recipient = acceptanceAssignee(work);
       if (!decisions.subject('acceptance', subject).some(item => item.member === recipient))
@@ -3077,6 +3221,9 @@ export async function openCollaboration(config: Settings, auth: ConsoleAuth, plu
   }
 
   async function refreshDelivery(ref: ChannelRef, expectedProject?: string) {
+    return reconcileDelivery(ref, expectedProject);
+  }
+  async function reconcileDelivery(ref: ChannelRef, expectedProject?: string, fresh?: Awaited<ReturnType<typeof inspectPull>>) {
     const id = links.ticket(ref);
     if (!id) return;
     const ticket = store.tickets.get(id);
@@ -3104,7 +3251,7 @@ export async function openCollaboration(config: Settings, auth: ConsoleAuth, plu
     try {
       const target = pullTarget(project, pull.url);
       const policy = deliveryRequirements(work, target);
-      const observed = await inspectPull(target.externalId, pull.url, policy.checks, policy.deployment);
+      const observed = fresh ?? await inspectPull(target.externalId, pull.url, policy.checks, policy.deployment);
       if (observed.snapshot.repoId !== pull.repoId || observed.snapshot.pr !== pull.pr) throw new Error('PR 身份已变化');
       attempts = observed.attempts;
       latest = { ...observed.snapshot, attachedBy: pull.attachedBy, workReference: referencesTicket(observed.body, id),
@@ -3158,11 +3305,13 @@ export async function openCollaboration(config: Settings, auth: ConsoleAuth, plu
   const acceptedRevision = (id: string, revision: string) => workOf(id)?.accepted?.revision === revision || !!iterations.get(id, revision, 'accepted');
   const knowledgeId = (id: string, output: Output) => (output.version ?? 1) === 1 ? id : key('version-knowledge', id, output.revision);
   function closeAcceptance(id: string) {
-    for (const decision of decisions.forTicket(id))
-      if (decision.kind === 'acceptance') closeDecision('acceptance', decision.subject);
+    for (const decision of decisions.forTicket(id)) {
+      if (decision.kind === 'acceptance') decisions.close(decision);
+      if (decision.kind === 'approval' && !workOf(id)?.approvals) decisions.close(decision);
+    }
   }
 
-  function transferAcceptance(actor: string, id: string, input: { member: string; revision: string; previous: string; reason: string }) {
+  function transferAcceptance(actor: string, id: string, input: { member: string; revision: string; previous: string; reason: string; reviewStamp?: string }) {
     return store.atomic(() => {
       const { project, work, ticket } = ticketFor(id, actor);
       if (!maintain(project, actor)) throw new WorkbenchError('由项目维护人交接当前版本的验收。', 403);
@@ -3173,7 +3322,8 @@ export async function openCollaboration(config: Settings, auth: ConsoleAuth, plu
         throw new WorkbenchError('请选择能读取本版成果并有协作权限的成员。', 409);
       const previous = acceptanceAssignee(work);
       if (previous === input.member) return { member: previous };
-      if (previous !== input.previous) throw new WorkbenchError('验收人已更新，请刷新后重新确认。', 409);
+      if (previous !== input.previous || input.reviewStamp !== undefined && input.reviewStamp !== reviewStamp(id, work, output.revision))
+        throw new WorkbenchError('验收安排已变化，未交接。请核对当前验收人和版本。', 409);
       const at = new Date().toISOString();
       const version = work.version ?? 1;
       const next: Work = { ...work, acceptanceAssignee: { member: input.member, at, version } };
@@ -3181,7 +3331,7 @@ export async function openCollaboration(config: Settings, auth: ConsoleAuth, plu
       saveWork(id, next);
       audit(id, 'acceptance.assignee-changed', { actor, previous, member: input.member, revision: input.revision, version, reason: input.reason });
       if (work.development) notifyCodeDelivery(ticket, next);
-      else askHuman(project, { kind: 'acceptance', subject: acceptanceSubject(id), ticket: id, title: '第 ' + version + ' 版交付待验收' },
+      else if (!awaitingApproval(project, id, next, output)) askHuman(project, { kind: 'acceptance', subject: acceptanceSubject(id), ticket: id, title: '第 ' + version + ' 版交付待验收' },
         input.member, key('acceptance-owner', id, at, previous));
       return { member: input.member };
     });
@@ -3237,7 +3387,7 @@ export async function openCollaboration(config: Settings, auth: ConsoleAuth, plu
   }
 
   function ticketRecovery(actor: string, ticket: Ticket, work: Work, project: Project, runs: ReturnType<typeof runsFor>, delivery?: CodeDeliveryState,
-    pending = decisions.forTicket(ticket.id).filter(item => decisionAllowed(item, item.member))) {
+    pending = decisions.forTicket(ticket.id).filter(item => decisionAllowed(item, item.member) && actionableDecision(item))) {
     const id = ticket.id;
     const lane = activeLane(id);
     const active = runs.filter(run => run.lane === lane);
@@ -3265,6 +3415,10 @@ export async function openCollaboration(config: Settings, auth: ConsoleAuth, plu
     const requested = human('access', 'authorize-material') ?? human('development', 'confirm-assignment')
       ?? human('answer', 'answer-required-question') ?? human('development-returned', 'review-returned-assignment');
     if (requested) return requested;
+    const refusal = work.executionBlock;
+    if (!ticket.ended && refusal?.lane === lane && (refusal.kind === 'delegation-rejected' || refusal.kind === 'receipt-invalid'))
+      return recovery(refusal.kind, 'fix-and-resume', actors(executionBlockOwner(work, project, refusal.kind)),
+        refusal.run, undefined, pending.filter(item => item.kind === 'blocked'));
     if (!ticket.ended && requiresStageBasis(work) && !currentStageBasis(id, work))
       return recovery('stage-scope', 'confirm-topic-basis', actors(work.requester), run?.id);
     if (!ticket.ended) {
@@ -3285,6 +3439,8 @@ export async function openCollaboration(config: Settings, auth: ConsoleAuth, plu
       actors(deliveryOwner(work, delivery.output)), delivery.output.run, undefined, pending.filter(item => item.kind === 'delivery'));
     if (delivery?.state === 'ready' && !stagedProductReady(id, work, delivery.output))
       return recovery('stage-verification', 'complete-product-checks', actors(acceptanceAssignee(work)), delivery.output.run);
+    const approval = human('approval', 'approve-current-version');
+    if (approval) return approval;
     const acceptance = human('acceptance', 'review-current-version');
     if (acceptance) return acceptance;
     if (ticket.ended) return;
@@ -3317,7 +3473,7 @@ export async function openCollaboration(config: Settings, auth: ConsoleAuth, plu
     return { stored, output, materialHidden: permitted && !output };
   }
 
-  function requiredChildProgress(actor: string, id: string, work: Work, project: Project) {
+  function requiredChildProgress(actor: string, id: string, work: Work, project: Project, compact = false) {
     const rules = project.delegations.filter(rule => rule.from === work.agent && rule.scope);
     if (!rules.length || work.consultation) return [];
     const rows = delegations.list(id).filter(row => row.version === (work.version ?? 1) && row.state !== 'dismissed');
@@ -3326,18 +3482,27 @@ export async function openCollaboration(config: Settings, auth: ConsoleAuth, plu
       const row = rows.find(item => item.agent === rule.from && item.proposal.function === rule.to);
       const child = row?.child && workOf(row.child);
       const visible = child && child.project === project.id && privateConsultationVisible(child, actor);
-      const ready = !!row && !!delegationResult(row);
-      const state = ready ? '结果已齐' : !row ? '等待创建子单' : waitingForDuties(row).length ? '等待前置验收 · ' + waitingForDuties(row).join('、') : row.state === 'proposed' ? '等待确认分派'
+      const accepted = row && delegationResult(row);
+      const ready = !!accepted;
+      const readable = !compact && accepted && visible && currentOutputView(actor, row.child!, child).output?.revision === accepted.revision;
+      const proof = readable ? { version: accepted.version, revision: accepted.revision, summary: accepted.summary,
+        checkedBy: accepted.acceptedBy, attachments: accepted.attachments.length, citations: accepted.citations.length } : undefined;
+      const pending = row && !ready && (row.state === 'proposed' ? decisions.subject('intake', row.id)
+        : visible ? decisions.forTicket(row.child!) : []);
+      const waiting = row && !ready ? waitingForDuties(row) : [];
+      const state = ready ? '结果已齐' : !row ? '等待创建子单' : waiting.length ? '等待前置验收 · ' + waiting.map(dutyTitle).join('、') : row.state === 'proposed' ? '等待确认分派'
         : !visible ? '等待子单结果' : needed(row.child!, child) ? '等待资料授权'
         : row.result ? '需要重新核对' : store.tickets.get(row.child!)?.ended?.outcome === 'completed' ? '等待子单验收'
         : store.tickets.get(row.child!)?.ended ? '执行已结束，缺少结果' : '等待执行结果';
-      const run = visible ? runsFor(row.child!).at(-1) : undefined;
+      const run = !compact && visible ? runsFor(row.child!).at(-1) : undefined;
       const assigned = run && manifestFor(run.id);
       const deviceId = run && devices.leasedTo(run.id);
       const device = deviceId && devices.get(deviceId);
       const executor = assigned?.actor && visible && canReadAssembly(actor, row.child!, child, assigned) ? { agent: agentById.get(assigned.actor.agent)?.title ?? assigned.actor.agent,
         device: device ? device.name : undefined, run: run!.id } : undefined;
-      return { executor, duty: rule.to, title: rule.scope!.title, child: visible ? row.child : undefined, ready, state };
+      const next = pending && pending.find(d => decisionAllowed(d, d.member) && actionableDecision(d));
+      return { executor, duty: rule.to, title: rule.scope!.title, deferred: !!waiting.length, child: visible ? row.child : undefined, ready, state, proof,
+        owner: next && next.member, decision: next && next.kind === 'intake' && next.member === actor ? next.id : undefined };
     });
   }
 
@@ -3447,7 +3612,7 @@ export async function openCollaboration(config: Settings, auth: ConsoleAuth, plu
         ? [{ id, title: item.title, project: attached.project }] : [];
     });
     const { lane: _lane, related: _related, localRetry: _retry, executionBlock: _block, continuation, consultation, reusedAcceptance,
-      productCases: _productCases, ...visibleWork } = work;
+      productCases: _productCases, approvals: _approvals, ...visibleWork } = work;
     const visibleContinuation = continuation?.previous && !readableRevisions.has(continuation.previous)
       ? { ...continuation, reason: undefined } : continuation;
     const delivery = codeDeliveryState(ticket, work);
@@ -3486,7 +3651,7 @@ export async function openCollaboration(config: Settings, auth: ConsoleAuth, plu
     };
     const engineeringReview = engineering.view(actor, engineeringScope(actor, ticket, work, project));
     const deliveryVersions = deliveryEvidence.versions(id);
-    const waiting = decisions.forTicket(id).filter(row => decisionAllowed(row, row.member));
+    const waiting = decisions.forTicket(id).filter(row => decisionAllowed(row, row.member) && actionableDecision(row));
     const recovery = ticketRecovery(actor, ticket, work, project, nativeRuns, delivery, waiting);
     const responsibility = {
       deliveryLead: work.deliveryLead ?? work.developmentApproval?.actor ?? agentById.get(work.agent)?.owner ?? work.requester,
@@ -3503,7 +3668,10 @@ export async function openCollaboration(config: Settings, auth: ConsoleAuth, plu
       retryUnpublished: requester && mayStart(project, actor) && !!unpublishedCodeScope(ticket, work, output),
       revise: !consultation && requester && mayStart(project, actor) && ticket.ended?.outcome === 'completed' && !!output,
       accept: !engineering.pending(id, decisionStamp(work)) && !consultation && reviewer && mayStart(project, actor) && ticket.ended?.outcome === 'completed' && !work.accepted && !!output
-        && (!project.approvals?.length || work.approvals?.revision === output.revision && !!work.approvals.completedAt)
+        && !!output.text.trim() && (output.version ?? 1) === (work.version ?? 1) && !materialHidden
+        && delegationAuthority(work) && !delegations.pending(id, work.version ?? 1)
+        && !missingRequiredDelegation(id, work) && delegationResultsCurrent(id, work)
+        && approvalComplete(work, project, output.revision)
         && (!work.development || delivery?.state === 'ready') && (!deploymentGate || !!deploymentGate.selection)
         && productVerification?.ready !== false,
     };
@@ -3512,13 +3680,16 @@ export async function openCollaboration(config: Settings, auth: ConsoleAuth, plu
       createdAt: ticket.createdAt, history, report: report && { ...report,
         summary: currentRun && !decisionEvidenceReadable(id, manifestFor(currentRun.id), actor) ? '本轮执行内容受限。' : report.summary,
         question: question[0]?.title ?? null }, children, related, actions, endReason: ticket.ended?.outcome,
+      reviewStamp: output ? reviewStamp(id, work, output.revision) : undefined,
       acceptanceOwner: acceptanceAssignee(work), acceptanceChoices: maintainer && !work.accepted && !work.consultation && !work.personal
         && ticket.ended?.outcome === 'completed' ? project.members.filter(person => person !== acceptanceAssignee(work) && mayStart(project, person)
           && !!currentOutputView(person, id, work).output) : [],
-      approval: work.approvals && project.approvals?.length ? { revision: work.approvals.revision, stage: work.approvals.stage,
+      approval: work.approvals && output && work.approvals.revision === output.revision && (output.version ?? 1) === (work.version ?? 1)
+        && project.approvals?.length ? { revision: work.approvals.revision, stage: work.approvals.stage,
         completedAt: work.approvals.completedAt, history: work.approvals.history,
-        stages: project.approvals.map(stage => ({ title: stage.title, members: stage.members })),
-        mine: !!output && work.approvals.revision === output.revision && mayApprove(project, work.approvals, actor) } : undefined,
+        stages: project.approvals.map(stage => ({ title: stage.title, members: stage.members, requireAll: stage.requireAll })),
+        mine: decisions.subject('approval', approvalSubject(id, output.revision, work.approvals.stage))
+          .some(row => row.member === actor && decisionAllowed(row, actor)) } : undefined,
       device: selectedDevice && { id: selectedDevice.id, name: selectedDevice.name, online: devices.online(selectedDevice), claimsPaused: devices.claimsPaused(selectedDevice),
         active: selectedDevice.active, state: selectedDevice.state },
       topicTitle: topicsFor(project).find(topic => topic.id === work.topic)?.title,
@@ -3531,14 +3702,18 @@ export async function openCollaboration(config: Settings, auth: ConsoleAuth, plu
       stage: ticketStage(ticket), result, materialHidden, decision: decision && { at: decision.at, scope: ticket.mandate.scope }, questions: question, requests, runs, timers,
       currentRun: currentRun && { id: currentRun.id, state: currentRun.state },
       stages: readDeliveryStages(ticket, work, output, productVerification, delivery, materialHidden),
+      failedCases: !work.development || currentEvidence ? failedCases(productVerification) : [],
       productVerification: productVerification && { ...productVerification, mayRecord: reviewer && mayStart(project, actor)
+        && (!work.development || currentEvidence)
         && !work.accepted && ticket.ended?.outcome === 'completed' && (!work.development || !!work.delivery) },
       productCases: !stored || output ? work.productCases ?? [] : [],
       reusedAcceptance: reusedRule && currentProjectMemory(reusedRule, project) && canReadEntry(reusedRule, actor)
         ? { id: reusedRule.id, revision: reusedRule.revision, title: reusedRule.title, source: acceptedKnowledgeSource(reusedRule) } : undefined,
       recovery,
       deliveryStatus: delivery && { state: delivery.state, detail: delivery.detail, version: delivery.output.version ?? 1 },
-      feedback: feedback.list(id),
+      feedback: output ? versionFeedback(actor, id, project, output.revision) : [],
+      canFeedback: !!output && !work.personal && !work.consultation?.private && mayStart(project, actor)
+        && (work.version ?? 1) === (output.version ?? 1),
       deliveryVerification: work.deliveryTemplate && work.delivery && output && matchesCodeDelivery(ticket, work, output, work.delivery) ? {
         template: work.deliveryTemplate.id, version: work.deliveryTemplate.version, head: work.delivery.headSha,
         checks: templateChecks(work.deliveryTemplate, work.delivery), review: independentReview(work, output, work.delivery),
@@ -3555,7 +3730,7 @@ export async function openCollaboration(config: Settings, auth: ConsoleAuth, plu
         return { version: prior.version ?? 1, run: prior.run, revision: prior.revision, at: prior.at,
           ...(readable ? { text: prior.text, acceptedSource: ticketAcceptanceSource(ticket, prior, project.id) } : {}),
           reviews: reviews.filter(review => review.revision === prior.revision)
-            .map(({ reason, product, stages, ...review }) => ({ ...review, ...(readable ? { reason, product, stages } : {}) })) };
+            .map(({ reason, product, stages, failedCase, approvals, ...review }) => ({ ...review, ...(readable ? { reason, product, stages, failedCase, approvals } : {}) })) };
       }),
       observations: output ? observations.list(id).filter(record => readableRevisions.has(record.revision)).map(({ candidate, ...record }) => ({
         ...record, candidate: work.requester === actor ? candidate : undefined,
@@ -4222,7 +4397,17 @@ export async function openCollaboration(config: Settings, auth: ConsoleAuth, plu
       audit(project, 'knowledge.source-access-lost', { resource: connection.resource });
   }
 
+  function sourceObserving(project: Project, connection: SourceConnection) {
+    return sourceEvents.mode(project).observe.includes(connection.figma ? 'figma' : 'github');
+  }
+
+  function assertSourceReadable(project: Project, connection: SourceConnection) {
+    if (sourceObserving(project, connection))
+      throw new WorkbenchError('来源仅观察，未读取新正文。请项目维护人在「资料与连接」恢复处理后再核对。', 409);
+  }
+
   async function readSource(connection: SourceConnection, project: string) {
+    assertSourceReadable(projectById.get(project)!, connection);
     try { return await readSourceVersion(connection); }
     catch (error) {
       if (error instanceof FigmaAccessUnavailable) rejectFigma(project, connection);
@@ -4405,17 +4590,24 @@ export async function openCollaboration(config: Settings, auth: ConsoleAuth, plu
 
   function figmaSourceStatus(actor: string, projectId: string) {
     const project = projectFor(projectId, actor);
+    const observe = sourceEvents.mode(project).observe.includes('figma');
     return availableRefs(project).flatMap(ref => {
       if (ref.knowledge?.format !== 'figma-node' || ref.knowledge.owner !== actor) return [];
       const resource = resourceView(project.id, ref).ref;
       const connection = configuredSource(project, resource);
-      if (!connection?.figma) return [];
-      const state = figmaAccess.get(connection.figmaKey!);
-      return [{ resource, checkedAt: state.observed || undefined,
-        state: state.denied ? 'unavailable' : figmaAccess.allowed(connection.figmaKey!, figma.credentialVersion(connection.figma)) ? 'verified' : 'unverified',
-        ...(state.denied || !figmaAccess.allowed(connection.figmaKey!, figma.credentialVersion(connection.figma)) ? {}
-          : { revision: state.fileVersion, candidate: state.candidate,
-            knowledgeState: state.candidate ? knowledge.get(state.candidate)?.state : undefined }) }];
+      if (!connection?.figma && sourceEvents.permission(projectId, resource).allowed) return [];
+      const state = connection && figmaAccess.get(connection.figmaKey!);
+      const allowed = connection?.figma && figmaAccess.allowed(connection.figmaKey!, figma.credentialVersion(connection.figma));
+      const candidate = allowed && state?.candidate ? knowledge.get(state.candidate) : undefined;
+      const current = allowed ? knowledge.sourceHead(projectId, connection!) : undefined;
+      const readable = (entry?: KnowledgeEntry) => entry && !entry.retirement && canReadEntry(entry, actor) ? entry : undefined;
+      const synced = readable(candidate);
+      const adopted = readable(current);
+      return [{ resource, observe, checkedAt: state?.observed || undefined,
+        state: !state || state.denied ? 'unavailable' : allowed ? 'verified' : 'unverified',
+        node: allowed ? connection?.figma?.node : undefined,
+        revision: synced?.source?.revision, candidate: synced?.id, knowledgeState: synced?.state,
+        adopted: adopted && { id: adopted.id, revision: adopted.source?.revision } }];
     });
   }
 
@@ -4445,6 +4637,7 @@ export async function openCollaboration(config: Settings, auth: ConsoleAuth, plu
       const connection = source && configuredSource(project, source.resource, source.path);
       if (!source || !connection?.figma?.preview || !canReadEntry(entry, actor))
         throw new WorkbenchError('当前没有查看该原型预览的权限。', 403);
+      assertSourceReadable(project, connection);
       return { scope: { ...connection.figma, version: source.revision }, connection, project: project.id };
     };
     const snapshot = read();
@@ -4465,6 +4658,7 @@ export async function openCollaboration(config: Settings, auth: ConsoleAuth, plu
     if (latest.fingerprint !== source.fingerprint) throw new WorkbenchError('原资料已有新版本，请重新接入并核对。', 409);
     store.atomic(() => {
       const scope = projectFor(project.id, actor);
+      assertSourceReadable(scope, connection);
       if (!allowsAction(scope, actor, 'publish') || !connected(entry)) throw new WorkbenchError('资料或采用权限已变化。', 403);
       const current = requireValue(knowledge.get(entry.id, revision), '知识候选已更新，请重新核对。', 409);
       const head = knowledge.sourceHead(project.id, source);
@@ -4563,7 +4757,7 @@ export async function openCollaboration(config: Settings, auth: ConsoleAuth, plu
   } });
   const ticketPage = ticketQueries({
     projects: readableProjects,
-    pending: actor => new Set(decisions.pending(actor).filter(item => item.ticket && decisionAllowed(item, actor)).map(item => item.ticket!)),
+    pending: actor => new Set(decisions.pending(actor).filter(item => item.ticket && decisionAllowed(item, actor) && actionableDecision(item)).map(item => item.ticket!)),
     read: workRecords.recent, topics: topicsFor, agent: id => agentById.get(id), summary: ticketSummary,
   });
 
@@ -4579,12 +4773,12 @@ export async function openCollaboration(config: Settings, auth: ConsoleAuth, plu
     const projects = config.projects.filter(p => member(p, actor));
     const ids = new Set(projects.map(project => project.id));
     const pending = needsYou(actor);
-    const waiting = new Set(pending.flatMap(item => item.ticket ? [item.ticket] : []));
+    const waiting = new Set(pending.flatMap(item => item.actionable && item.ticket ? [item.ticket] : []));
     const tickets = !includeTickets ? [] : workRecords.recent(actor, [...ids], 100).map(({ ticket, work }) =>
       ticketSummary(actor, ticket, work, projectById.get(work.project)!, waiting)).sort((a, b) => Number(b.attention) - Number(a.attention)
       || Number(b.work.priority === 'urgent') - Number(a.work.priority === 'urgent') || b.updatedAt.localeCompare(a.updatedAt));
     const canCreateRootProject = platformRight(actor, 'project-create');
-    return { actor, actorProfile: profiles.view(account(actor)), platformRole: account(actor)?.role, githubEnabled: !!config.github, needsYou: pending,
+    return { actor, actorProfile: profiles.view(account(actor)), platformRole: account(actor)?.role, githubEnabled: !!config.github, needsYou: pending, actionCount: pending.filter(item => item.actionable).length, ...invitations.home(actor),
       org: config.org ? { id: config.org.id, name: config.org.name } : null,
       canCreateRootProject, canCreateProject: canCreateRootProject || projects.some(project => maintain(project, actor)),
       canManagePointPolicy: canManagePointPolicy(actor), canManageAccounts: canManageAccounts(actor), canManageServices: canManageServices(actor),
@@ -4597,7 +4791,8 @@ export async function openCollaboration(config: Settings, auth: ConsoleAuth, plu
         relatedProjects: projects.filter(target => target.id !== p.id && relatedProjects(target, p)
           && (p.relatedProjects.includes(target.id) || target.relatedProjects.includes(p.id))).map(target => target.id),
         dispatch: p.dispatch,
-        resources: views(p),
+        resources: availableRefs(p).map(ref => ({ ...resourceView(p.id, ref), syncConfigured: !!ref.knowledge })),
+        observedSources: sourceEvents.mode(p).observe,
         importableSources: availableRefs(p).flatMap(ref => mayStart(p, actor) && ref.state === 'bound' && ref.knowledge?.owner === actor
           ? [{ ...resourceView(p.id, ref), files: ref.knowledge.format === 'github-markdown' ? ref.knowledge.files : [],
             visibility: ref.knowledge.visibility }] : []),
@@ -4623,8 +4818,10 @@ export async function openCollaboration(config: Settings, auth: ConsoleAuth, plu
       })),
       agents: config.agents.flatMap(a => {
         const projects = a.projects.filter(id => ids.has(id) && member(projectById.get(id), a.owner) && octopVisible(a.id, actor));
+        const activeProjects = projects.filter(id => isActive(a, projectById.get(id)!));
         return projects.length ? [{ id: a.id, title: a.title, kind: a.kind, owner: a.owner, capability: a.capability,
-          function: a.function, projects, engine: a.engine, model: a.model, executionCapabilities: executionCapabilities(a), canManage: a.owner === actor && a.active, active: projects.some(id => isActive(a, projectById.get(id)!)) }] : [];
+          function: a.function, projects, engine: a.engine, model: a.model, executionCapabilities: executionCapabilities(a), canManage: a.owner === actor && a.active,
+          enabled: agents.enabled(a), activeProjects, active: activeProjects.length > 0 }] : [];
       }),
       functions: config.functions.map(fn => ({ id: fn.id, title: fn.title, lead: fn.lead })), tickets,
     };
@@ -4640,8 +4837,10 @@ export async function openCollaboration(config: Settings, auth: ConsoleAuth, plu
   async function runRoutines(now: number) {
     for (const project of config.projects) {
       for (const routine of project.routines ?? []) {
+        if (routine.paused) continue;
         const occurrence = routinesLedger.due(routine, now);
-        if (occurrence === undefined || routinesLedger.ran(routine.id, occurrence)) continue;
+        if (occurrence === undefined || !projectPlans.activeAt(project, routine, occurrence)
+          || routinesLedger.ran(project.id, routine.id, occurrence)) continue;
         const action = routine.action;
         try {
           if (action.kind === 'ticket') {
@@ -4656,10 +4855,12 @@ export async function openCollaboration(config: Settings, auth: ConsoleAuth, plu
           } else {
             const work = workOf(action.ticket);
             const output = readableOutput(action.ticket);
-            if (!work || work.accepted || !output) { audit(project.id, 'routine.blocked', { routine: routine.id, reason: 'ticket-not-ready' }); continue; }
+            if (!work || work.project !== project.id || !mayStart(project, routine.actor) || work.accepted || !output) {
+              audit(project.id, 'routine.blocked', { routine: routine.id, reason: 'ticket-not-ready' }); continue;
+            }
             await revise(routine.actor, action.ticket, { revision: output.revision, kind: 'continued', reason: action.reason });
           }
-          routinesLedger.mark(routine.id, occurrence);
+          routinesLedger.mark(project.id, routine.id, occurrence);
           audit(project.id, 'routine.ran', { routine: routine.id, occurrence, kind: action.kind });
         } catch (error) {
           audit(project.id, 'routine.failed', { routine: routine.id, occurrence, reason: String(error) });
@@ -4667,18 +4868,34 @@ export async function openCollaboration(config: Settings, auth: ConsoleAuth, plu
       }
     }
   }
+  function planOptions(project: Project) {
+    const topics = topicsFor(project);
+    const consultations = topics.flatMap(({ id }) => {
+      const scope = consultationScopeConfig(project, id);
+      return scope ? [{ ...scope, agents: scope.agents.map(({ agent }) => ({ agent, material: [] as string[] })) }] : [];
+    });
+    return { topics, consultations, members: project.members.filter(name => mayStart(project, name)) };
+  }
   function projectPlansView(actor: string, id: string) {
     const project = projectFor(id, actor);
     if (!mayStart(project, actor)) throw new WorkbenchError('当前角色没有查看项目目标的权限。', 403);
-    return { ...projectPlans.current(project), runs: projectPlans.runs(project), members: project.members,
-      topics: topicsFor(project), consultations: project.consultations ?? [] };
+    return { ...projectPlans.current(project), runs: projectPlans.runs(project), ...planOptions(project),
+      agents: config.agents.filter(agent => isActive(agent, project) && octopVisible(agent.id, actor))
+        .map(({ id, title }) => ({ id, title })) };
   }
   function setProjectPlans(actor: string, id: string, input: { revision: string; goals: Project['goals']; routines: Project['routines'] }) {
     const project = projectFor(id, actor);
     if (!maintain(project, actor)) throw new WorkbenchError('由项目维护人管理目标与例行任务。', 403);
     const known = projectPlans.current(project);
     const parsed = projectPlansSchema.parse(input);
-    projectPlans.assert(actor, project, parsed, known);
+    projectPlans.assert(actor, { ...project, ...planOptions(project) }, parsed, known);
+    for (const { action, paused } of parsed.routines) {
+      if (action.kind === 'next-version') {
+        if (workOf(action.ticket)?.project !== id) throw new WorkbenchError('请选择当前项目的工单。', 409);
+      } else if (!paused && action.agent && !isActive(agentById.get(action.agent), project)) {
+        throw new WorkbenchError('请选择已加入当前项目且在岗的 Agent。', 409);
+      }
+    }
     const next = projectPlans.next(project, parsed);
     store.atomic(() => {
       projectPlans.save(project, next);
@@ -4686,24 +4903,44 @@ export async function openCollaboration(config: Settings, auth: ConsoleAuth, plu
     });
     return { ...next, runs: projectPlans.runs(project) };
   }
-  function voteFeedback(actor: string, id: string, input: { revision: string; sentiment: 'up' | 'down'; note?: string }) {
-    const { ticket, work, project } = ticketFor(id, actor);
-    if (work.consultation?.private) throw new WorkbenchError('私有咨询不参与公开反馈。', 409);
-    if (!member(project, actor)) throw new WorkbenchError('只有项目成员可以给出反馈。', 403);
-    const output = readableOutput(id);
-    if (!output || output.revision !== input.revision) throw new WorkbenchError('反馈须对应本版成果。', 409);
-    feedback.vote(id, work, actor, input.revision, input.sentiment, input.note);
-    audit(id, 'feedback.voted', { actor, sentiment: input.sentiment, revision: input.revision });
-    return { ok: true, feedback: feedback.list(id) };
+  function visibleFeedback(project: Project, actor: string, subject: string) {
+    if (!maintain(project, actor)) return [];
+    return feedback.reports(project.id, subject).flatMap(row => {
+      const work = workOf(row.ticket);
+      if (!work || work.project !== project.id || work.personal || work.consultation?.private) return [];
+      const { output } = currentOutputView(actor, row.ticket, work);
+      if (!output || output.revision !== row.revision || (work.version ?? 1) !== (output.version ?? 1)) return [];
+      return [{ ...row, title: store.tickets.get(row.ticket)?.title, version: output.version ?? 1 }];
+    });
+  }
+  function versionFeedback(actor: string, id: string, project: Project, revision: string) {
+    return feedback.list(id, revision).map(row => row.actor === actor || maintain(project, actor)
+      ? row : { ...row, note: undefined });
+  }
+  function voteFeedback(actor: string, id: string, input: { revision: string; sentiment: 'up' | 'down' | 'withdraw'; note?: string }) {
+    const { work, project } = ticketFor(id, actor);
+    if (work.personal || work.consultation?.private) throw new WorkbenchError('个人任务不参与项目反馈。', 409);
+    if (!mayStart(project, actor)) throw new WorkbenchError('当前项目只读，无法提交反馈。', 403);
+    const { output } = currentOutputView(actor, id, work);
+    if (!output || output.revision !== input.revision || (work.version ?? 1) !== (output.version ?? 1))
+      throw new WorkbenchError('本版成果已变化或不可读，未提交反馈。', 409);
+    const previous = feedback.list(id, input.revision).find(vote => vote.actor === actor);
+    const note = input.note?.trim() || undefined;
+    if (input.sentiment === 'withdraw' ? !!previous : previous?.sentiment !== input.sentiment || previous.note !== note) {
+      if (input.sentiment === 'withdraw') feedback.withdraw(id, input.revision, actor);
+      else feedback.vote(id, work, actor, input.revision, input.sentiment, note);
+      audit(id, 'feedback.voted', { actor, sentiment: input.sentiment, revision: input.revision });
+    }
+    return { ok: true, feedback: versionFeedback(actor, id, project, input.revision) };
   }
   function resolveFeedback(actor: string, subject: string, input: { action: 'dismiss' } | { action: 'ticket'; title?: string; request?: string; agent?: string }) {
     const open = decisions.subject('feedback', subject).find(decision => decision.member === actor);
     const project = open && projectById.get(open.project);
-    if (!project || !open || !maintain(project, actor)) throw new WorkbenchError('这项反馈已处理或不属于你。', 409);
+    if (!project || !open || !decisionAllowed(open, actor)) throw new WorkbenchError('这项反馈已处理或不属于你。', 409);
     let ticket: string | undefined;
     if (input.action === 'ticket') {
       const request = input.request?.trim()
-        || '根据最近的差评反馈，核查并改进执行方式。改进后在本单记录结论与出处，供下一版沿用。\n\n' + (open.detail ?? '');
+        || '请梳理交付中需要改进的环节，提出方案和依据。未经确认不修改代码。';
       const outcome = start(actor, { project: project.id, title: (input.title?.trim() || '反馈改进').slice(0, 100),
         request: request.slice(0, 3500), priority: 'normal', nonce: key('feedback-action', subject),
         agent: input.agent, material: [], recall: true }, undefined, true);
@@ -4715,12 +4952,13 @@ export async function openCollaboration(config: Settings, auth: ConsoleAuth, plu
     });
     return { ticket };
   }
-  function approveTicket(actor: string, id: string, input: { note?: string }) {
+  function approveTicket(actor: string, id: string, input: { revision: string; stage: number; note?: string }) {
     const { ticket, work, project } = ticketFor(id, actor);
     if (!project.approvals?.length) throw new WorkbenchError('当前项目未配置审批流程。', 409);
     const approvals = work.approvals;
     const output = readableOutput(id);
-    if (!approvals || !output || approvals.revision !== output.revision || approvals.completedAt)
+    if (!approvals || !output || approvals.revision !== output.revision || approvals.completedAt
+      || input.revision !== approvals.revision || input.stage !== approvals.stage)
       throw new WorkbenchError('当前版本没有待处理的审批阶段。', 409);
     const subject = approvalSubject(id, approvals.revision, approvals.stage);
     if (!decisions.subject('approval', subject).some(decision => decision.member === actor && decisionAllowed(decision, actor)))
@@ -4730,10 +4968,11 @@ export async function openCollaboration(config: Settings, auth: ConsoleAuth, plu
       { ...approvals, history: approvals.history.map(row => ({ ...row })) }, actor, input.note) };
     store.atomic(() => {
       saveWork(id, next);
-      closeDecision('approval', subject);
-      audit(id, 'approval.advanced', { actor, stage, completed: !!next.approvals?.completedAt });
-      if (next.approvals?.completedAt) {
-        askHuman(project, { kind: 'acceptance', subject: acceptanceSubject(id),
+      syncApprovalDecisions(decisions, askHuman, project, id, work.version ?? 1, next.approvals);
+      audit(id, 'approval.advanced', { actor, stage, revision: input.revision, completed: !!next.approvals.completedAt });
+      if (next.approvals.completedAt) {
+        if (work.development) notifyCodeDelivery(ticket, next);
+        else askHuman(project, { kind: 'acceptance', subject: acceptanceSubject(id),
           title: '第 ' + (work.version ?? 1) + ' 版交付待验收', ticket: id }, acceptanceAssignee(work));
       }
     });
@@ -4758,7 +4997,7 @@ export async function openCollaboration(config: Settings, auth: ConsoleAuth, plu
       for (const project of config.projects) {
         const cycle = feedback.consider(project.id, now);
         if (cycle?.state === 'considered' && cycle.subject && cycle.summary)
-          askHuman(project, { kind: 'feedback', subject: cycle.subject, title: '今日差评反馈待处理',
+          askHuman(project, { kind: 'feedback', subject: cycle.subject, title: '交付改进建议',
             detail: cycle.summary });
         const projectPoints = points.view({ kind: 'project', subject: project.id });
         if (projectPoints.limit !== null) budgetAlerts.consider(project.id, 'project-points', '项目总积分', '积分',
@@ -4789,6 +5028,16 @@ export async function openCollaboration(config: Settings, auth: ConsoleAuth, plu
     pendingDelegation: (id, version) => delegations.pending(id, version),
     readableOutput: (id, actor) => currentOutputView(actor, id, workOf(id)!).output, pullTarget, provenance,
     verifyCodeDelivery, inspectPull, review: independentReview, product: product.state,
+    async reconcileObserved(ticket, current, fresh) {
+      const pull = followedPull(ticket.id, current);
+      if (!pull || pull.repoId !== fresh.snapshot.repoId || pull.pr !== fresh.snapshot.pr) return;
+      try {
+        await reconcileDelivery({ key: pullKey(pull), label: pull.repository, url: pull.url }, current.project, fresh);
+      } catch {
+        // Reconciliation drops unreadable evidence and reassigns the work. Preserve the acceptance conflict in the response.
+        audit(ticket.id, 'delivery.recheck-unavailable', { version: current.version ?? 1, pr: pull.pr });
+      }
+    },
     recordConflict(ticket, current, evidence) {
       store.atomic(() => {
         storeDeliveryVersion(ticket.id, evidence);
@@ -4799,7 +5048,7 @@ export async function openCollaboration(config: Settings, auth: ConsoleAuth, plu
     },
     conflict: deliveryEvidence.conflict, storeDeliveryVersion, recordCheckAttempts, saveWork, closeAcceptance, closeDeliveryIssues, manifestFor, knowledgeId, audit,
     decisionPending: (id, work) => engineering.pending(id, decisionStamp(work)),
-    approvalComplete: (work, project) => !project.approvals?.length || !!work.approvals?.completedAt,
+    approvalComplete,
     stages: (ticket, work, output, verification) => readDeliveryStages(ticket, { ...work,
       accepted: { actor: acceptanceAssignee(work), revision: output.revision, at: new Date().toISOString() } }, output, verification),
   });
@@ -4853,7 +5102,14 @@ export async function openCollaboration(config: Settings, auth: ConsoleAuth, plu
       const connected = devices.list().filter(device => device.active && candidates.some(agent => deviceReady(device, agent.id)
         && agent.projects.some(id => !!projectById.get(id) && deviceAllowed(device, projectById.get(id)!, agent.id))));
       const connection = row.provider === 'deepseek' ? assistantConnection?.status() : undefined;
-      return { ...row, configured: row.configured || !!connection?.model, connection,
+      const chatModels = connection && !connection.disconnected
+        ? (connection.models ?? (connection.model ? [connection.model] : [])).filter(id => operationPolicies.modelAllowed(row.provider, id)) : [];
+      const conversation = !connection ? 'unsupported' : connection.disconnected ? 'disconnected' : !connection.model ? 'missing'
+        : !chatModels.length ? 'not-authorized' : 'configured';
+      const execution = !row.enabled ? 'paused' : !candidates.length ? 'no-agent'
+        : connected.length || credentials.some(Boolean) ? 'candidate'
+        : local.length && credentials.some(ready => ready === false) ? 'login-required' : 'unconfirmed';
+      return { ...row, conversation, execution, configured: row.configured || !!connection?.model, connection,
         deploymentModels: config.platformAssistant?.find(profile => profile.provider === row.provider)?.models,
         availableModels: [...new Set([...row.availableModels, ...(connection?.models ?? (connection?.model ? [connection.model] : []))])], runtime: { checkedAt, activeAgents: candidates.length, onlineWorkers: connected.length,
         localProfiles: local.length, localCredentialsReady: credentials.filter(Boolean).length } };
@@ -4899,6 +5155,23 @@ export async function openCollaboration(config: Settings, auth: ConsoleAuth, plu
     if (sensitiveText.test([entry.title, entry.body, entry.conditions].join('\n')))
       throw new WorkbenchError('候选包含敏感信息，请手动核对。', 409);
     return { project: project.id, version: origin.version, title: entry.title, body, conditions: entry.conditions };
+  }
+  // Recover only the current, unsigned stage. Never replay signatures, start
+  // another execution or reopen a ticket that has already been accepted.
+  for (const project of config.projects) {
+    if (!project.approvals?.length) continue;
+    const pending = store.db.prepare("SELECT id FROM workbench_ticket WHERE json_extract(value,'$.project')=? "
+      + "AND json_extract(value,'$.accepted') IS NULL AND json_extract(value,'$.consultation') IS NULL "
+      + "AND json_extract(value,'$.approvals.completedAt') IS NULL").all(project.id);
+    for (const row of pending) {
+      const id = String(row.id);
+      const ticket = store.tickets.get(id), work = workOf(id);
+      if (!work || ticket?.ended?.outcome !== 'completed') continue;
+      const output = readableOutput(id);
+      if (!output || (output.version ?? 1) !== (work.version ?? 1)) continue;
+      if (work.development && (codeDeliveryState(ticket, work)?.state !== 'ready' || !stagedProductReady(id, work, output))) continue;
+      store.atomic(() => awaitingApproval(project, id, work, output));
+    }
   }
   const api = {
     ...settings,
@@ -4952,6 +5225,14 @@ export async function openCollaboration(config: Settings, auth: ConsoleAuth, plu
       }));
     },
     pendingExecutionReceipts: () => receiptJournal.pendingCount(),
+    suggestMemory(actor: string, input: Parameters<typeof previewMemory>[1]) {
+      const { reusedAcceptance, recalled } = previewMemory(actor, input);
+      return [...(reusedAcceptance ? [reusedAcceptance] : []), ...recalled].flatMap(ref => {
+        const item = knowledge.get(ref.id, ref.revision);
+        if (!item || !canReadEntry(item, actor) || item.visibility !== 'project') return [];
+        return [{ ...ref, title: item.title, acceptance: ref.id === reusedAcceptance?.id }];
+      });
+    },
     start, dispatchReadiness, projectDeliverySetup, attachDeliveryProfile, projectPlansView, setProjectPlans, voteFeedback, resolveFeedback, approveTicket, reply, resume, revise, retryUnpublishedCode, approveDevelopment, respondDevelopment, reofferDevelopment, overview, ticketPage, detail, ticketChanges, checkAnnotations, executionSnapshot, boundProject, recordObservation,
     regressionList: (actor: string, id: string) => regression.list(actor, regressionProject(actor, id)),
     createRegressionCase: (actor: string, id: string, input: z.infer<typeof regressionCaseInput>) =>
@@ -4960,7 +5241,7 @@ export async function openCollaboration(config: Settings, auth: ConsoleAuth, plu
       regression.compare(actor, regressionProject(actor, id, true), input),
     createProject, exportProjectTemplate, addProjectMember, removeProjectMember, setProjectMemberRole, transferProjectMaintainer, addProjectAgent,
     canManageAccounts, guardAccountWithdrawal, withdrawAccountAuthority, projectAccess, projectKnowledgeAccess, setProjectKnowledgeAccess, platformPointBudgets,
-    profiles, memberAvatar,
+    profiles, memberAvatar, invitations,
     conversation, conversationPage, conversationIndex: conversations.list, archiveConversation: conversations.archive,
     postConversation, consultTopic, topicContacts, setTopicContacts,
     receiveChannel, receiveNote, resolveChannel, channelView, confirmAccount, refreshDelivery, refreshIssue,
@@ -5168,6 +5449,27 @@ export async function openCollaboration(config: Settings, auth: ConsoleAuth, plu
       const thread = store.threads.get(source + ':' + id);
       return thread?.subscriptions.map(id => ({ id, w: workOf(id) })).find(x => x.w?.project === project)?.id;
     },
+    // Lookup only. A lost client response must not submit a second task, post or consultation.
+    submissionStatus(actor: string, id: string, input: { kind: 'ticket' | 'messages' | 'consult'; nonce: string; topic?: string; ticket?: string }) {
+      const project = projectFor(id, actor);
+      if (input.kind === 'ticket') {
+        const trigger = key('workbench', actor, id, input.nonce);
+        const row = store.db.prepare('SELECT resolved,ticket FROM workbench_intake WHERE id=? AND actor=?').get(trigger, actor);
+        if (row && !row.resolved) return { receipt: { trigger, pending: true } };
+        const ticket = row?.ticket ? String(row.ticket) : store.tickets.list().find(t => t.origin.triggerId === trigger)?.id;
+        if (ticket && workOf(ticket)?.project === id && workOf(ticket)?.requester === actor) return { receipt: { trigger, ticket } };
+        return { receipt: !row && store.triggers.get(trigger) ? { trigger } : null };
+      }
+      const scope = conversationScope(project, actor, input);
+      if (input.kind === 'consult') {
+        const message = key('topic-consultation', id, scope, actor, 'web', input.nonce);
+        const row = store.db.prepare('SELECT tickets FROM workbench_topic_consultation WHERE message=?').get(message);
+        return { receipt: row ? { id: message, tickets: JSON.parse(String(row.tickets)) as string[] } : null };
+      }
+      const message = key('conversation', id, scope, actor, input.nonce);
+      const row = store.db.prepare('SELECT 1 FROM workbench_conversation_message WHERE id=? AND project=? AND scope=?').get(message, id, scope);
+      return { receipt: row ? { id: message } : null };
+    },
     resolveStart(actor: string, trigger: string) {
       const ticket = store.tickets.list().find(t => t.origin.triggerId === trigger);
       const work = ticket && workOf(ticket.id);
@@ -5242,6 +5544,14 @@ export async function openCollaboration(config: Settings, auth: ConsoleAuth, plu
       });
     },
     accept, transferAcceptance,
+    acceptanceReceipt(actor: string, id: string, revision: string, receiptId: string) {
+      const { project, work } = ticketFor(id, actor);
+      const accepted = work.accepted;
+      if (!accepted || accepted.actor !== actor || accepted.revision !== revision || accepted.receiptId !== receiptId
+        || !mayStart(project, actor) || currentOutputView(actor, id, work).output?.revision !== revision)
+        return { receipt: null };
+      return { receipt: { ok: true } };
+    },
     productCapture(actor: string, id: string, input: z.infer<typeof productCaptureInput>) {
       const view = detail(actor, id);
       const previous = view.versions.find(row => row.revision === input.revision && row.text !== undefined);
@@ -5351,15 +5661,21 @@ export async function openCollaboration(config: Settings, auth: ConsoleAuth, plu
       const entries = knowledge.list(project.id).filter(entry => (entry.state === 'published' || entry.owner === actor)
         && entryEvidence(entry, new Set(), !history || !!query));
       const read = entries.filter(e => (!query || e.state === 'published') && canReadEntry(e, actor));
+      // A valid pin can outlive the 30 rows shown in recent activity. Expose
+      // it only on entries this actor can already read, never on directory hints.
+      const pins = new Set(pinnedMemory(project).map(entry => entry.id));
       const present = (e: KnowledgeEntry) => {
         const predecessor = e.replaces && knowledge.get(e.replaces.id, e.replaces.revision);
         const lesson = e.observation && e.ticket && e.state === 'published' && entryEvidence(e, new Set(), true)
           ? lessonFor(e.project, actor, e.id) : undefined;
         const learning = lesson ? { metric: lesson.measure.metric, unit: lesson.measure.unit, baseline: lesson.observation.actual,
           evidence: lesson.observation.evidence, observedAt: lesson.observation.at } : undefined;
+        const connection = e.source && configuredSource(project, e.source.resource, e.source.path);
+        const sourceInfo = connection && { provider: connection.figma ? 'figma' as const : 'github' as const,
+          node: connection.figma?.node, observe: sourceObserving(project, connection), preview: !!connection.figma?.preview };
         return {
-          ...e, learning, directory: e.visibility === 'restricted' && e.owner === actor ? knowledge.directory(e) : undefined,
-          acceptedSource: acceptedKnowledgeSource(e, true), canPublish: e.owner === actor && allowsAction(project, actor, 'publish') && e.state === 'candidate' && !e.draft?.needsReview && !!e.conditions.trim()
+          ...e, learning, sourceInfo, pinned: pins.has(e.id), directory: e.visibility === 'restricted' && e.owner === actor ? knowledge.directory(e) : undefined,
+          acceptedSource: acceptedKnowledgeSource(e, true), canPublish: !sourceInfo?.observe && e.owner === actor && allowsAction(project, actor, 'publish') && e.state === 'candidate' && !e.draft?.needsReview && !!e.conditions.trim()
             && (!e.replaces || !!predecessor && !predecessor.retirement?.replacement) && entryEvidence(e, new Set(), true),
           canReview: e.owner === actor && mayStart(project, actor) && e.state === 'candidate' && !e.source,
           canDraft: e.owner === actor && mayStart(project, actor) && e.state === 'candidate' && !e.source
@@ -5437,7 +5753,7 @@ export async function openCollaboration(config: Settings, auth: ConsoleAuth, plu
           output: request.output, ...(state === 'granted' && { hours }) });
         if (review) {
           if (work.development) notifyCodeDelivery(ticket, work);
-          else if (state === 'granted' && readableOutput(id)) {
+          else if (state === 'granted' && output && readableOutput(id) && !awaitingApproval(project, id, work, output)) {
             closeAcceptance(id);
             askHuman(projectById.get(work.project)!, { kind: 'acceptance', subject: acceptanceSubject(id) + ':' + request.id,
               title: '资料已重新授权，请验收本版成果', ticket: id }, acceptanceAssignee(work));

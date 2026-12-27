@@ -13,7 +13,7 @@ import path from 'node:path';
 import { z } from 'zod';
 import { requirePersistentStateDir, root, runtime } from '../config.ts';
 import { ConsoleAuth, CONSOLE_ROLES, consoleCookieName } from '../console-auth.ts';
-import { loadSettings, title } from './config.ts';
+import { loadSettings, routineSchema, title } from './config.ts';
 import { openCollaboration } from './collaboration.ts';
 import { WorkbenchError } from './errors.ts';
 import { measureSchema, observationSchema } from './learning.ts';
@@ -34,7 +34,7 @@ import { assistantSkillChange } from './assistant-harness.ts';
 import { personalAgentInput } from './personal-agent.ts';
 import { workerHarnessUpdate } from './worker-harness.ts';
 import { profileUpdate } from './member-profile.ts';
-import { captureFormats, humanCheckInput, manualCasesInput, productCaptureInput } from './product-verification.ts';
+import { captureFormats, failedCaseInput, humanCheckInput, manualCasesInput, productCaptureInput } from './product-verification.ts';
 import { regressionCaseInput, regressionCompareInput } from './regression-review.ts';
 import { deviceRouteInput } from './device-routing.ts';
 import { configuredEnv, formerName } from './compatibility.ts';
@@ -67,6 +67,7 @@ const provider = z.literal('github');
 const accountRef = z.object({ provider, namespace: z.string().min(1).max(180), id: z.string().min(1).max(180) });
 const githubUrl = z.url({ protocol: /^https$/, hostname: /^github\.com$/ });
 const knowledgeRevision = z.string().regex(/^[a-f0-9]{64}$/);
+const reviewStamp = z.string().regex(/^[a-f0-9]{32}$/).optional();
 const knowledgeRef = z.object({ id, revision: knowledgeRevision }).strict();
 const octopSlug = z.string().regex(/^[a-z][a-z0-9-]{0,47}$/);
 const octopExpertSpec = z.object({ title, capability: z.string().trim().min(1).max(400), function: octopSlug,
@@ -86,10 +87,11 @@ const settingsRoutes = {
   start: z.object({ project: id, title, request: prose, nonce, material: materials.default([]),
     resources: z.array(z.string().max(180)).max(12).default([]), target: z.string().max(180).optional(), topic: id.optional(),
     priority: z.enum(['normal', 'urgent']).default('normal'), agent: id.optional(), function: id.optional(), parent: id.optional(), goal: id.optional(), measure: measureSchema.optional(), reusedLesson: id.optional(),
-    recall: z.boolean().optional(), personal: z.boolean().optional(), device: z.uuid().optional(),
+    sourceMessage: z.string().regex(/^[a-f0-9]{32}$/).optional(), excludeMemory: z.array(id).max(50).optional(),
+    previewMemory: z.array(knowledgeRef).max(4).optional(), recall: z.boolean().optional(), personal: z.boolean().optional(), device: z.uuid().optional(),
     reuseAcceptance: z.boolean().optional(), productCases: manualCasesInput.optional() }).strict(),
   answer: z.object({ card: z.number().int().positive(), choice: z.number().int().nonnegative().optional(), text: prose.optional(), nonce }).strict(),
-  accept: z.object({ revision: z.string().length(64), commit: z.string().regex(/^[a-f0-9]{40}$/).optional(), deployment: deploymentSelectionSchema.optional(),
+  accept: z.object({ revision: z.string().length(64), receiptId: nonce.optional(), commit: z.string().regex(/^[a-f0-9]{40}$/).optional(), deployment: deploymentSelectionSchema.optional(),
     body: z.string().trim().max(16000).default(''), conditions: z.string().trim().max(600).default('') }).strict(),
   add: z.object({ title, body: z.string().trim().min(1).max(16000), conditions: z.string().trim().max(600).default(''),
     kind: z.enum(['reference', 'procedure', 'decision']), visibility: z.enum(['project', 'restricted']), replaces: knowledgeRef.optional(),
@@ -387,10 +389,10 @@ async function serve(release: () => void) {
       if (post && view === 'account' && item === 'activate' && parts.length === 2) {
         if (sessionFor(req)) throw new WorkbenchError('请退出当前账号，再打开邀请链接。', 409);
         const input = z.object({ token: z.string().regex(/^[0-9a-f]{64}$/), password: newPassword }).strict().parse(await body(req));
-        const name = await accessAdmin!.activate(input.token, input.password);
-        const { cookie } = auth.login(name, input.password);
+        const activated = await accessAdmin!.activate(input.token, input.password);
+        const { cookie } = auth.login(activated.username, input.password);
         res.setHeader('set-cookie', sessionCookies(cookie, browserOrigin));
-        json(res, 200, { username: name });
+        json(res, 200, activated);
         return;
       }
       if (post && view === 'login' && parts.length === 1) {
@@ -412,11 +414,14 @@ async function serve(release: () => void) {
       const actor = session?.username;
       const account = actor ? auth.listAccounts().find(a => a.username === actor && !a.disabled) : undefined;
       if (get && view === 'session') {
-        json(res, 200, { signedIn: !!account,
+        json(res, 200, { signedIn: !!account, actor: account?.username,
           org: config.org ? { id: config.org.id, name: config.org.name } : null });
         return;
       }
       if (!actor || !account) throw new WorkbenchError('请先登录。', 401);
+      // Cookies are shared across tabs. A stale window must not act for the newly signed in member.
+      if (req.headers['x-contractor-actor'] && req.headers['x-contractor-actor'] !== actor)
+        throw new WorkbenchError('登录账号已切换。请重新打开工作台后核对身份。', 401);
       let output: unknown;
       if (post && view === 'logout') {
         auth.logout(req.headers.cookie);
@@ -490,8 +495,12 @@ async function serve(release: () => void) {
         work.assertServices(actor);
         output = { knowledge: await checkKnowledge(), storage, plugins: work.loadedPlugins(), github: intake?.github(work.githubRepositories()) ?? [] };
       } else if (post && view === 'admin' && item === 'members' && !action) {
-        const input = z.object({ username, role: z.enum(CONSOLE_ROLES).optional() }).strict().parse(await body(req));
-        output = await accessAdmin!.invite(actor, input.username, input.role);
+        const input = z.object({ username, role: z.enum(CONSOLE_ROLES).optional(),
+          target: z.object({ project: id, role: projectMemberRole, topic: id.optional() }).strict().optional() }).strict().parse(await body(req));
+        output = await accessAdmin!.invite(actor, input.username, input.role, input.target);
+      } else if (post && view === 'membership' && item && parts.length === 2) {
+        const input = z.object({ approve: z.boolean() }).strict().parse(await body(req));
+        output = work.invitations.resolve(actor, item, input.approve);
       } else if (post && view === 'admin' && item === 'members' && action && reference === 'role') {
         const { role } = z.object({ role: z.enum(CONSOLE_ROLES) }).strict().parse(await body(req));
         await accessAdmin!.changeRole(actor, username.parse(action), role);
@@ -542,7 +551,7 @@ async function serve(release: () => void) {
       else if (post && view === 'intake' && item && action === 'draft') output = await work.draftIntake(actor, item);
       else if (post && view === 'intake' && item && action === 'resolve') {
         const input = z.discriminatedUnion('action', [
-          z.object({ action: z.literal('create'), agent: id.optional() }).strict(),
+          z.object({ action: z.literal('create'), agent: id.optional(), device: z.uuid().optional() }).strict(),
           z.object({ action: z.literal('dismiss') }).strict(),
         ]).parse(await body(req));
         output = work.resolveIntake(actor, item, input);
@@ -636,13 +645,13 @@ async function serve(release: () => void) {
       else if (post && view === 'project' && item && action === 'plans' && !reference)
         output = work.setProjectPlans(actor, item, z.object({ revision: z.string().min(1),
           goals: z.array(z.object({ id: id, title: title, done: z.boolean() }).strict()),
-          routines: z.array(z.object({ id: id, title: title, cron: z.string().max(80), actor: z.string().min(1),
-            action: z.discriminatedUnion('kind', [
-              z.object({ kind: z.literal('ticket'), title: title, request: z.string().trim().min(1).max(3000), topic: id.optional(), agent: id.optional() }).strict(),
-              z.object({ kind: z.literal('consultation'), topic: id, text: z.string().trim().min(1).max(3000), agent: id }).strict(),
-              z.object({ kind: z.literal('next-version'), ticket: id, reason: z.string().trim().min(1).max(1000) }).strict(),
-            ]),
-          }).strict()) }).strict().parse(await body(req)));
+          routines: z.array(routineSchema) }).strict().parse(await body(req)));
+      else if (post && view === 'project' && item && action === 'dispatch-context' && !reference)
+        output = work.suggestMemory(actor, { project: item, ...settingsRoutes.start.pick({ topic: true, title: true, request: true,
+          material: true, excludeMemory: true, recall: true, reuseAcceptance: true, personal: true, target: true }).parse(await body(req)) });
+      else if (get && view === 'project' && item && action === 'submission-status' && !reference)
+        output = work.submissionStatus(actor, item, z.object({ kind: z.enum(['ticket', 'messages', 'consult']),
+          nonce, topic: id.optional(), ticket: id.optional() }).strict().parse(Object.fromEntries(url.searchParams)));
       else if (get && view === 'project' && item && action === 'dispatch-readiness' && !reference)
         output = await work.dispatchReadiness(actor, item, z.object({ topic: id.optional(), agent: id.optional(), function: id.optional(),
           target: z.string().max(180).optional(), device: z.uuid().optional(), personal: z.literal('1').transform(() => true).optional() })
@@ -726,6 +735,7 @@ async function serve(release: () => void) {
         const target = {
           topic: url.searchParams.has('topic') ? id.parse(url.searchParams.get('topic')) : undefined,
           ticket: url.searchParams.has('ticket') ? id.parse(url.searchParams.get('ticket')) : undefined,
+          message: url.searchParams.has('message') ? id.parse(url.searchParams.get('message')) : undefined,
           reply: url.searchParams.has('reply') ? id.parse(url.searchParams.get('reply')) : undefined,
         };
         const page = z.object({ before: z.coerce.number().int().positive().optional(), limit: z.coerce.number().int().min(1).max(100).optional() })
@@ -758,10 +768,11 @@ async function serve(release: () => void) {
       } else if (post && view === 'agent' && item) work.setAgent(actor, item, z.object({ active: z.boolean() }).parse(await body(req)).active);
       else if (post && view === 'ticket' && !item) output = work.start(actor, settingsRoutes.start.parse(await body(req)));
       else if (post && view === 'ticket' && item && action === 'feedback')
-        output = work.voteFeedback(actor, item, z.object({ revision: knowledgeRevision, sentiment: z.enum(['up', 'down']),
+        output = work.voteFeedback(actor, item, z.object({ revision: knowledgeRevision, sentiment: z.enum(['up', 'down', 'withdraw']),
           note: z.string().trim().max(1000).optional() }).strict().parse(await body(req)));
       else if (post && view === 'ticket' && item && action === 'approve')
-        output = work.approveTicket(actor, item, z.object({ note: z.string().trim().max(1000).optional() }).strict().parse(await body(req)));
+        output = work.approveTicket(actor, item, z.object({ revision: knowledgeRevision, stage: z.number().int().nonnegative(),
+          note: z.string().trim().max(1000).optional() }).strict().parse(await body(req)));
       else if (post && view === 'feedback' && item && action === 'resolve')
         output = work.resolveFeedback(actor, item, z.discriminatedUnion('action', [
           z.object({ action: z.literal('dismiss') }).strict(),
@@ -775,11 +786,11 @@ async function serve(release: () => void) {
         output = work.resume(actor, item, z.object({ nonce, reason: prose, version: z.number().int().positive(),
           baseSha: z.string().regex(/^[a-f0-9]{40}$/).optional(), device: z.uuid().nullable().optional() }).strict().parse(await body(req)));
       else if (post && view === 'ticket' && action === 'revise')
-        output = work.revise(actor, item, z.object({ revision: z.string().length(64), reason: prose,
+        output = work.revise(actor, item, z.object({ revision: z.string().length(64), reason: prose, reviewStamp,
           kind: z.enum(['rejected', 'continued', 'rechecked']).optional(), material: materials.optional(), device: z.uuid().optional(),
           knowledge: z.object({ id, revision: knowledgeRevision }).strict().optional(),
           consultation: z.object({ ticket: id, revision: knowledgeRevision }).strict().optional(),
-          productCases: manualCasesInput.optional() }).strict().parse(await body(req)));
+          failedCase: failedCaseInput.optional(), productCases: manualCasesInput.optional() }).strict().parse(await body(req)));
       else if (post && view === 'ticket' && action === 'retry-local-code')
         output = await work.retryUnpublishedCode(actor, item, z.object({ revision: knowledgeRevision, reason: prose }).strict().parse(await body(req)));
       else if (post && view === 'ticket' && action === 'approve-development')
@@ -805,11 +816,14 @@ async function serve(release: () => void) {
       } else if (post && view === 'ticket' && item && action === 'product-check' && !reference) {
         output = work.recordProductCheck(actor, item, humanCheckInput.parse(await body(req)));
       } else if (post && view === 'ticket' && item && action === 'acceptance-owner' && !reference) {
-        output = work.transferAcceptance(actor, item, z.object({ member: username, previous: username, revision: knowledgeRevision, reason: prose }).strict().parse(await body(req)));
+        output = work.transferAcceptance(actor, item, z.object({ member: username, previous: username, revision: knowledgeRevision, reason: prose, reviewStamp }).strict().parse(await body(req)));
+      } else if (get && view === 'ticket' && item && action === 'acceptance-receipt' && !reference) {
+        const value = z.object({ revision: knowledgeRevision, receiptId: nonce }).strict().parse(Object.fromEntries(url.searchParams));
+        output = work.acceptanceReceipt(actor, item, value.revision, value.receiptId);
       } else if (post && view === 'ticket' && action === 'accept') {
         const value = settingsRoutes.accept.parse(await body(req));
         if (value.body && !value.conditions) throw new WorkbenchError('请填写这条结论的适用条件。');
-        await work.accept(actor, item, value.revision, value.conditions, value.body, value.commit, value.deployment);
+        await work.accept(actor, item, value.revision, value.conditions, value.body, value.commit, value.deployment, value.receiptId);
       } else if (post && view === 'ticket' && action === 'observation') {
         output = work.recordObservation(actor, item, observationSchema.parse(await body(req)));
       } else if (post && view === 'ticket' && action === 'access' && !reference) {

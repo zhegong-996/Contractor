@@ -135,6 +135,8 @@ test('Figma 新版只生成候选，源站拒绝后隐藏正文、派生知识�
   work.changeAccess('design', ticket, grant.id, 'granted');
   const result = await wait(() => work.detail('product', ticket).result);
   await work.accept('product', ticket, result.revision, '仅门店试点', '已核对的门店推荐理由');
+  work.voteFeedback('product', ticket, { revision: result.revision, sentiment: 'down', note: '受限原型的行宽反馈' });
+  assert.equal(work.detail('product', ticket).feedback[0]?.note, '受限原型的行宽反馈');
   const derivedId = work.detail('product', ticket).candidate!;
   const derived = work.browse('product', 'store', '', true).find(item => item.id === derivedId);
   assert.ok(derived && 'revision' in derived && derived.revision);
@@ -147,6 +149,11 @@ test('Figma 新版只生成候选，源站拒绝后隐藏正文、派生知识�
   config.projects[0]!.observeSources = ['figma'];
   const previousReads = nodeRequests;
   await work.receiveSourceHook('store', 'figma', { ...hook, webhook_id: 'observed' });
+  await work.refreshFigma();
+  assert.equal(status().observe, true);
+  assert.equal(status().adopted?.revision, '100');
+  await assert.rejects(work.knowledgePreview('design', first.id, first.revision), { status: 409 });
+  await assert.rejects(work.importKnowledge('design', 'store', { resource: ref }), { status: 409 });
   assert.equal(nodeRequests, previousReads);
   assert.equal(work.sourceLog('product', 'store').entries[0]!.decision, 'would_attach');
   config.projects[0]!.observeSources = [];
@@ -156,6 +163,11 @@ test('Figma 新版只生成候选，源站拒绝后隐藏正文、派生知识�
   assert.ok(!JSON.stringify(work.sourceLog('product', 'store')).includes(passcode));
   const next = status().candidate!;
   assert.notEqual(next, first.id);
+  assert.equal(status().revision, '101');
+  assert.equal(status().adopted?.id, first.id);
+  assert.equal(status().node, '1:2');
+  assert.deepEqual(work.figmaSourceStatus('product', 'store'), []);
+
   assert.ok(work.browse('design', 'store', '试点口径-100').some(item => item.id === first.id));
   assert.ok(!work.browse('design', 'store', '试点口径-101').some(item => item.id === next));
   const before = nodeRequests;
@@ -163,7 +175,16 @@ test('Figma 新版只生成候选，源站拒绝后隐藏正文、派生知识�
   assert.equal(nodeRequests, before, '相同 Figma 版本不重复抓取节点');
   const candidate = work.browse('design', 'store', '', true).find(item => item.id === next);
   assert.ok(candidate && 'revision' in candidate && candidate.revision);
+  const observe = (value: boolean) => work.setSourceMode('product', 'store',
+    { source: 'figma', observe: value, revision: work.sourceLog('product', 'store').revision });
+  observe(true);
+  const preview = work.browse('design', 'store', '', true).find(item => item.id === next)!;
+  assert.ok('sourceInfo' in preview && preview.sourceInfo?.observe && !preview.canPublish);
+  await assert.rejects(async () => work.publish('design', next, candidate.revision), { status: 409 });
+  assert.equal(nodeRequests, before);
+  observe(false);
   await work.publish('design', next, candidate.revision);
+  assert.equal(status().adopted?.id, next);
   assert.equal(work.executionSnapshot('product', ticket, result.run).readable, true);
   const awaiting = work.start('design', { project: 'store', title: '门店原型只读验收', request: '核对原型', agent: 'reviewer',
     material: [next], priority: 'normal', nonce: 'figma-recheck-test' });
@@ -185,6 +206,12 @@ test('Figma 新版只生成候选，源站拒绝后隐藏正文、派生知识�
   forbidden = true;
   await work.refreshFigma();
   assert.equal(status().state, 'unavailable');
+  assert.deepEqual(work.detail('product', ticket).feedback, []);
+  assert.throws(() => work.voteFeedback('product', ticket, { revision: result.revision, sentiment: 'up' }), { status: 409 });
+  assert.equal(status().adopted, undefined);
+  assert.equal(status().node, undefined);
+  assert.equal(status().revision, undefined);
+  assert.equal(status().candidate, undefined);
   for (const row of [ticketGrant(lastGrant.id), inventory(lastGrant.id)]) {
     assert.equal(row.state, 'source-unavailable');
     assert.equal(row.approvalState, 'granted');

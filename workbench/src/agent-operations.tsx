@@ -26,9 +26,9 @@ export function AgentOperations(props: PageProps & { page: 'devices' | 'budgets'
 function DevicePane({ workspace, project }: PageProps) {
   const data = useData<DeviceRow[]>('project/' + project.id + '/devices', 2200);
   const remote = project.mayStart && workspace.agents.some(agent => agent.owner === workspace.actor
-    && agent.active && agent.projects.includes(project.id) && agent.executionCapabilities.remote) ? workspace.runnerConnectUrl : undefined;
+    && agent.activeProjects.includes(project.id) && agent.executionCapabilities.remote) ? workspace.runnerConnectUrl : undefined;
   const canPair = project.mayStart && workspace.agents.some(agent => agent.owner === workspace.actor
-    && agent.active && agent.projects.includes(project.id) && agent.executionCapabilities.local);
+    && agent.activeProjects.includes(project.id) && agent.executionCapabilities.local);
   const [pair, show] = useState(false);
   const [change, setChange] = useState<{ device: DeviceRow; state: 'lost' | 'retired' | 'active' }>();
   const { run, busy } = useActions();
@@ -96,7 +96,7 @@ export function PointsPane({ project }: { project: string }) {
         <div className="revision-note" key={item.kind + ':' + item.subject}>
           <div className="section-heading"><h3>{item.label}</h3><div className="actions">
             {item.blocked && <Pill tone="amber">暂停新执行</Pill>}
-            {item.mayManage && <Button variant="outline" size="sm" onClick={() => setPool(item)}>调整积分</Button>}
+            {item.mayManage && <Button variant="outline" size="sm" aria-label={'调整积分 · ' + item.label} onClick={() => setPool(item)}>调整积分</Button>}
           </div></div>
           <div className="receipt-stats">
             <div><small>{item.period === 'day' ? '每日' : '每月'}上限</small><strong>{item.limit ?? '不限'}</strong></div>

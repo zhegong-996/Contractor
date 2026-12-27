@@ -464,6 +464,9 @@ input[type=checkbox] { width: 15px; height: 15px; accent-color: var(--accent); }
 .toast { position: fixed; z-index: 40; right: 20px; bottom: 20px; max-width: calc(100vw - 32px); padding: 11px 15px; background: #193558; color: white; border-radius: 9px; box-shadow: 0 4px 16px #102f5626; display: flex; align-items: center; gap: 7px; }
 
 .markdown { min-width: 0; overflow-wrap: anywhere; line-height: 1.7; }
+.markdown :is(p, li) { white-space: pre-line; }
+.markdown a.external { max-width: 100%; }
+.markdown pre { white-space: pre; }
 .markdown > :not(:last-child) { margin-bottom: .6em; }
 .markdown h1 { font-size: 20px; }
 .markdown h2 { font-size: 16px; }

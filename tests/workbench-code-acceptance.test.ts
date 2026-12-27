@@ -228,6 +228,7 @@ test('交付检查按版本冻结，失败只重核相应证据；独立审查�
   remote.checks = [codeCheck(3)];
   remote.pull.head.sha = foreign; remote.commits[0]!.sha = foreign; await save();
   await assert.rejects(accept(sha), /CI 已变化/);
+  assert.equal(work.detail('owner', id).work.delivery, undefined, '签收时发现远端换版后不能继续使用原交付');
   await refresh();
   assert.equal(work.detail('owner', id).work.delivery, undefined, 'a newer but unrelated head is only a PR observation');
   assert.equal(work.detail('owner', id).work.deliveryPr?.url, remote.pull.html_url);
@@ -246,7 +247,11 @@ test('交付检查按版本冻结，失败只重核相应证据；独立审查�
   });
   assert.equal(pending('maker', 'delivery'), undefined);
   // A later failed attempt hides the review inbox item. Restoring green for the same output doesn't push again.
-  remote.checks = [codeCheck(4, { conclusion: 'failure' })]; await save(); await refresh();
+  remote.checks = [codeCheck(4, { conclusion: 'failure' })]; await save();
+  await assert.rejects(accept(sha), /CI 已变化/);
+  assert.equal(work.detail('owner', id).deliveryStatus?.state, 'ci-failed', '签收时发现的失败立即替换旧绿灯');
+  assert.equal(pending('owner', 'acceptance'), undefined, '无需等下一轮巡检');
+  await refresh();
   assert.equal(work.detail('owner', id).lastGreen, sha);
   assert.equal(work.detail('owner', id).actions.accept, false);
   assert.equal(pending('owner', 'acceptance'), undefined);
@@ -466,10 +471,27 @@ test('交付检查按版本冻结，失败只重核相应证据；独立审查�
   await assert.rejects(accept(sha, gate?.selection), /需求验收证据已变化/);
   await recheck();
   assert.equal(work.detail('owner', id).deliveryStatus?.state, 'verification-missing');
+  // The team now requires sign-off. Old acceptance links and a missing
+  // browser report must not open either gate, even with a passing CI job.
+  config.projects[0]!.approvals = [{ id: 'release', title: '交付审批', members: ['maker'], requireAll: false }];
+  const signOff = () => work.needsYou('maker').filter(row => row.ticket === id && row.kind === 'approval');
+  assert.equal(signOff().length, 0);
+  assert.equal(pending('owner', 'acceptance'), undefined);
   secondProof();
   await save(); await recheck(); await recheck();
   assert.equal(work.detail('owner', id).productVerification?.execution?.proof?.attempt, 2);
   assert.equal(Number(db.prepare('SELECT count(*) AS rows FROM workbench_product_browser WHERE ticket=?').get(id)?.rows), 2);
+  assert.equal(signOff().length, 1);
+  assert.equal(pending('owner', 'acceptance'), undefined);
+  await assert.rejects(accept(sha, gate?.selection), /请先完成本版的审批流程/);
+  const stage = { revision: output.revision, stage: 0 };
+  assert.throws(() => work.approveTicket('owner', id, stage), { status: 409 });
+  assert.throws(() => work.approveTicket('maker', id, { ...stage, revision: '0'.repeat(64) }), { status: 409 });
+  work.approveTicket('maker', id, stage);
+  assert.equal(signOff().length, 0);
+  assert.throws(() => work.approveTicket('maker', id, stage), { status: 409 });
+  assert.equal(work.needsYou('owner').filter(row => row.ticket === id && row.kind === 'acceptance').length, 1);
+  assert.equal(work.detail('owner', id).work.accepted, undefined);
   await save();
   await accept(sha, gate?.selection);
   await accept(sha, { id: 16, statusId: 28 });

@@ -1,10 +1,38 @@
 import { parseResult, type Rejected, type Result } from './execution/protocol.ts';
+import { ZodError } from 'zod';
+import { delegationAdvice } from './delegations.ts';
 import type { ExecutionHub } from './execution/contract.ts';
 import { WorkbenchError } from './errors.ts';
 import { digest } from './knowledge.ts';
 import type { ReceiptDraft, ReceiptJournal } from './receipt-journal.ts';
 
 type Acknowledgement = { rejected: Rejected[] };
+
+const receiptBlocks = {
+  'delegation-rejected': '子任务未获准。请核对职责、委托层级及资料范围，调整分工后接续，或停止本单。',
+  'receipt-invalid': '本轮回执格式不完整，已保留执行记录。请检查执行端的结果格式后接续。',
+};
+
+export function receiptAdvice(blocked: NonNullable<ReceiptDraft['blocked']>, issue?: ReceiptDraft['delegationIssue']) {
+  return blocked === 'delegation-rejected' && issue && Object.hasOwn(delegationAdvice, issue)
+    ? delegationAdvice[issue] : receiptBlocks[blocked];
+}
+
+/** Both runtimes accept "nothing" without requeueing. No rejected side effects may reach the scheduler. */
+function normalize(draft: ReceiptDraft) {
+  if (!draft.blocked) {
+    try { parseResult(draft.outcome); return false; }
+    catch (error) {
+      if (!(error instanceof ZodError)) throw error;
+      draft.blocked = draft.outcome.ask?.some(a => a.key === 'delegation-scope-review' && a.options?.length === 1)
+        ? 'delegation-rejected' : 'receipt-invalid';
+    }
+  }
+  const reason = receiptAdvice(draft.blocked, draft.delegationIssue);
+  draft.outcome = parseResult({ outcome: 'nothing', summary: reason, usage: draft.usage });
+  draft.rejected = [...(draft.rejected ?? []), { what: draft.blocked, reason }];
+  return true;
+}
 
 /** Correlate the native acknowledgement with a durable Contractor draft for the same run and lease. */
 export function executionReceipts(journal: ReceiptJournal, runtime: Pick<ExecutionHub, 'finish' | 'runLease'>,
@@ -26,7 +54,7 @@ export function executionReceipts(journal: ReceiptJournal, runtime: Pick<Executi
   return {
     submit(draft: ReceiptDraft, token: string, result: Result) {
       if (runtime.runLease(draft.run)?.issued !== draft.issued) throw new Error('回执已不属于当前原生尝试');
-      parseResult(draft.outcome);
+      normalize(draft);
       journal.prepare(draft, token, result);
       return complete(draft, runtime.finish(draft.run, token, draft.outcome));
     },
@@ -40,9 +68,11 @@ export function executionReceipts(journal: ReceiptJournal, runtime: Pick<Executi
       if (prior) return complete(draft, prior);
       if (draft.outcome.outcome !== 'cancelled' && !stillAuthorized(draft)) {
         const reason = '回执重试时授权已变化';
+        draft.blocked = undefined;
+        draft.delegationIssue = undefined;
         draft.outcome = { outcome: 'cancelled', summary: reason, usage: draft.usage };
         journal.change(draft);
-      }
+      } else if (!draft.blocked && normalize(draft)) journal.change(draft);
       return complete(draft, runtime.finish(run, token, draft.outcome));
     },
     recover() {

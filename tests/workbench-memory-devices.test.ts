@@ -131,7 +131,15 @@ test('同单离线执行端等待，换端只运行一次并引用替代后的�
   assert.throws(() => work.projectDevices('observer', 'store'), { status: 404 });
   work.setBudget('product', { kind: 'execution', subject: 'store' }, 'day', 1);
   assert.throws(() => work.setBudget('design', { kind: 'personal', subject: 'design' }, 'day', 1), { status: 403 });
-  const started = work.start('product', { project: 'store', title: '核对门店推荐理由', request: '引用现行门店推荐理由',
+  const intention = { project: 'store', title: '核对门店推荐理由', request: '引用现行门店推荐理由', material: [], recall: true };
+  const proposed = work.suggestMemory('product', intention);
+  assert.deepEqual(proposed.map(m => [m.id, m.revision]), [[replacement, next.revision]]);
+  assert.deepEqual(work.suggestMemory('product', { ...intention, excludeMemory: [first] }), proposed);
+  assert.deepEqual(work.suggestMemory('product', { ...intention, excludeMemory: [replacement] }), []);
+  assert.deepEqual(work.suggestMemory('product', { ...intention, previewMemory: [{ id: first, revision: revision.revision }] }), []);
+  assert.deepEqual(work.suggestMemory('product', { ...intention, recall: false }), []);
+  assert.throws(() => work.suggestMemory('observer', intention), { status: 404 });
+  const started = work.start('product', { ...intention, previewMemory: proposed,
     agent: 'review', device: paired.id, recall: true, material: [], priority: 'normal', nonce: randomUUID() });
   const ticket = await wait(() => work.resolveStart('product', started.trigger) ?? undefined, '工单创建');
   await delay(1200);

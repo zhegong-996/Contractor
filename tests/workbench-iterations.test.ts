@@ -114,7 +114,8 @@ test('原生工单带口径交接、阻塞接续、多版验收、成果重授�
     version: 1, sha: null, text: '280px 能否调整布局？' };
   const decision = work.engineeringActionFor('engineering', blocked, requestDecision);
   assert.deepEqual(work.engineeringActionFor('engineering', blocked, requestDecision), decision);
-  assert.equal(work.needsYou('product').filter(row => row.subject === decision.id).length, 1);
+  assert.deepEqual(work.needsYou('product').filter(row => row.subject === decision.id).map(row => row.detail), [requestDecision.text]);
+  assert.ok(!JSON.stringify(work.needsYou('resource')).includes(requestDecision.text));
   assert.equal(work.engineeringHealth('product')[0]?.decisions, 1);
   assert.deepEqual(work.engineeringHealth('engineering'), []);
   assert.deepEqual(work.detail('resource', blocked).engineeringReview.records, []);
@@ -125,7 +126,8 @@ test('原生工单带口径交接、阻塞接续、多版验收、成果重授�
   assert.throws(() => work.engineeringActionFor('resource', blocked, answer), { status: 403 });
   work.engineeringActionFor('product', blocked, answer);
   work.engineeringActionFor('product', blocked, answer);
-  assert.equal(work.needsYou('engineering').filter(row => row.subject === decision.id).length, 1);
+  assert.deepEqual(work.needsYou('engineering').filter(row => row.subject === decision.id).map(row => row.detail), [answer.text]);
+  assert.ok(!JSON.stringify(work.needsYou('resource')).includes(answer.text));
   const answered = work.detail('engineering', blocked).responsibility;
   assert.equal(answered.deliveryLead, requested.deliveryLead);
   assert.ok(answered.actionMembers.includes('engineering'));
@@ -196,7 +198,13 @@ test('原生工单带口径交接、阻塞接续、多版验收、成果重授�
   assert.equal(assignments(blocked), 2, '打回限定在指定工单，不能唤醒同话题的其他工单');
   assert.equal(detail(ticket).versions[0]!.reviews[0]!.kind, 'rejected');
   assert.equal(detail(ticket).versions[0]!.reviews[0]!.reason, '第二句必须补充现场试穿');
-  await work.accept('product', ticket, v2.revision, '门店试点', '两句推荐理由');
+  const receiptId = randomUUID();
+  assert.equal(work.acceptanceReceipt('product', ticket, v2.revision, receiptId).receipt, null);
+  await work.accept('product', ticket, v2.revision, '门店试点', '两句推荐理由', undefined, undefined, receiptId);
+  assert.deepEqual(work.acceptanceReceipt('product', ticket, v2.revision, receiptId).receipt, { ok: true });
+  assert.equal(work.acceptanceReceipt('product', ticket, v1.revision, receiptId).receipt, null);
+  assert.equal(work.acceptanceReceipt('product', ticket, v2.revision, randomUUID()).receipt, null);
+  assert.equal(work.acceptanceReceipt('engineering', ticket, v2.revision, receiptId).receipt, null);
   const candidate = detail(ticket).candidate!;
   const entry = work.browse('product', 'store', '').find(e => e.id === candidate)!;
   assert.ok('revision' in entry); work.publish('product', candidate, entry.revision!);

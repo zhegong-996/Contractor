@@ -17,6 +17,8 @@ export type TicketCursor = { updatedAt: string; id: string };
 export function openWorkRecords(store: SuperAgentStore, projectFor: (id: string, actor: string) => Project,
   freezeTemplate?: (project: string, target: DevelopmentTarget) => DeliveryTemplate | undefined) {
   store.db.exec(`CREATE TABLE IF NOT EXISTS workbench_ticket (id TEXT PRIMARY KEY, value TEXT NOT NULL);
+    CREATE INDEX IF NOT EXISTS workbench_ticket_discussion ON workbench_ticket(json_extract(value,'$.sourceMessage'))
+      WHERE json_extract(value,'$.sourceMessage') IS NOT NULL;
     CREATE TABLE IF NOT EXISTS workbench_ticket_watch(member TEXT NOT NULL,ticket TEXT NOT NULL,PRIMARY KEY(member,ticket));
     CREATE INDEX IF NOT EXISTS workbench_ticket_project_parent ON workbench_ticket(json_extract(value,'$.project'),json_extract(value,'$.parent'));
     CREATE INDEX IF NOT EXISTS workbench_ticket_recent ON ticket(json_extract(value,'$.updatedAt') DESC,id DESC);`);
@@ -92,6 +94,7 @@ export function openWorkRecords(store: SuperAgentStore, projectFor: (id: string,
       octop: event.meta.octop as ExpertAuthority | undefined,
       material: event.meta.material as string[], source: event.source === 'github' ? 'github' : 'web',
       priority: event.meta.priority === 'urgent' ? 'urgent' : 'normal',
+      ...(typeof event.meta.sourceMessage === 'string' ? { sourceMessage: event.meta.sourceMessage } : {}),
       ...(event.meta.parent ? { parent: String(event.meta.parent) } : {}),
       ...(event.meta.delegatedVia ? { delegatedVia: event.meta.delegatedVia as Work['delegatedVia'] } : {}),
       ...(event.meta.topic ? { topic: String(event.meta.topic) } : {}),

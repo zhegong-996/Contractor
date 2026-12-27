@@ -41,7 +41,8 @@ function WorkerSettings({ settings, path }: { settings: Settings; path: string }
       onChange={event => remember({ ...draft, instructions: event.target.value })} /></Field>
     {draft.skills.map(ref => <div className="record-row" key={ref.id}>
       <strong>{versions.find(row => skillKey(row) === skillKey(ref))?.title ?? '技能当前不可用'}</strong><code>{short(ref.revision, 8)}</code>
-      <Button size="sm" variant="ghost" onClick={() => remember({ ...draft, skills: draft.skills.filter(row => row.id !== ref.id) })}>移除</Button>
+      <Button size="sm" variant="ghost" aria-label={'移除技能 · ' + (versions.find(row => skillKey(row) === skillKey(ref))?.title ?? ref.id)}
+        onClick={() => remember({ ...draft, skills: draft.skills.filter(row => row.id !== ref.id) })}>移除</Button>
     </div>)}
     <div className="inline-form">
       <Field label="技能版本"><select aria-label="技能版本" value={picked} onChange={event => pick(event.target.value)}>

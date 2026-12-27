@@ -61,7 +61,10 @@ test('受限子单单独授权，旧执行退出后接续，两项齐备才出�
   }
   const get = (id: string) => work.detail('product', id);
   const accept = (id: string, revision: string) => work.accept('product', id, revision, '仅本测试', '');
-  const start = work.start('product', { project: 'store', agent: 'summary', title: '小屏联合核对', request: '两项齐备才汇总',
+  const message = work.postConversation('product', 'store', { text: '门店推荐理由联合核对', nonce: randomUUID() });
+  const linked = () => work.conversation('engineering', 'store', { message: message.id })[0]!.assigned[0]!;
+  const thread = () => linked().progress!;
+  const start = work.start('product', { project: 'store', sourceMessage: message.id, agent: 'summary', title: '小屏联合核对', request: '两项齐备才汇总',
     priority: 'normal', nonce: randomUUID(), material: [publicRules, privateDelivery] });
   const parent = await until(() => work.resolveStart('product', start.trigger));
   const parentGrant = await until(() => get(parent).requests[0]);
@@ -74,11 +77,24 @@ test('受限子单单独授权，旧执行退出后接续，两项齐备才出�
     intakes.find(row => row.request?.function === agent)!.subject, { action: 'create', agent }).ticket!;
   assert.deepEqual(intakes.find(row => row.request?.function === 'delivery')?.waiting, ['rules']);
   assert.throws(() => open('delivery'), /前置/);
+  assert.deepEqual(intakes.filter(item => item.actionable).map(item => item.request?.function), ['rules']);
+  assert.deepEqual(intakes.find(item => item.request?.function === 'rules')?.eligibleAgents, ['rules']);
+  assert.equal(linked().review, false);
+  assert.equal(thread().total, 2);
+  assert.equal(thread().ready, 0);
+  assert.equal(thread().next?.title, '核对规则');
+  assert.equal(thread().deferred?.title, '核对交付');
   const rules = open('rules');
   const rulesResult = await until(() => get(rules).result);
   assert.throws(() => open('delivery'), /前置/);
+  assert.equal(thread().ready, 0, '交付未验收不能释放前置');
   await accept(rules, rulesResult.revision);
   await until(() => get(parent).requiredChildren.find(row => row.child === rules)?.ready);
+  assert.equal(thread().ready, 1);
+  assert.equal(thread().deferred, undefined);
+  assert.equal(thread().next?.title, '核对交付');
+  assert.deepEqual(work.needsYou('product').filter(item => item.ticket === parent && item.actionable)
+    .map(item => item.request?.function), ['delivery']);
   const delivery = open('delivery');
   assert.equal(open('delivery'), delivery);
   const grant = await until(() => get(delivery).requests[0]);
@@ -124,9 +140,18 @@ test('受限子单单独授权，旧执行退出后接续，两项齐备才出�
   await accept(delivery, childResult.revision);
   const summary = await until(() => get(parent).result);
   assert.ok(get(parent).requiredChildren.every(row => row.ready));
+  assert.equal(linked().review, true);
+  assert.deepEqual(JSON.parse(JSON.stringify(thread())), { total: 2, ready: 2 }, '讨论只投影进度，不复制子单资料或执行快照');
+  assert.equal(get(parent).requiredChildren.find(row => row.child === delivery)?.proof?.revision, childResult.revision);
+  assert.equal(get(parent).requiredChildren.find(row => row.child === rules)?.proof?.summary, '三档通过。');
   assert.equal(get(parent).runs.length, 2);
   work.changeAccess('product', delivery, renewal.id, 'revoked');
   assert.equal(get(parent).result, undefined);
+  assert.equal(get(parent).requiredChildren.find(row => row.child === delivery)?.proof, undefined);
+  assert.equal(thread().ready, 1, '撤权后不在讨论中沿用失效结果');
+  assert.equal(linked().review, false);
+  assert.doesNotMatch(JSON.stringify(thread()), /交付证据已核对|仅授权|三档通过/);
+  assert.equal(get(parent).requiredChildren.find(row => row.child === rules)?.proof?.summary, '三档通过。');
   assert.equal(work.executionSnapshot('product', parent, summary.run).readable, false);
   await assert.rejects(accept(parent, summary.revision), { status: 409 });
   assert.equal(get(parent).runs.length, 2);
@@ -162,6 +187,8 @@ test('受限子单单独授权，旧执行退出后接续，两项齐备才出�
   const combined = context?.events.filter(event => event.type === 'task.child-results');
   assert.equal(combined?.length, 1);
   const results = JSON.parse(combined![0]!.detail);
+  assert.deepEqual(results.map((row: { body: string }) => row.body), ['三档通过。', '交付证据已核对。']);
+  assert.ok(results.every((row: { acceptedBy: string; truncated: boolean }) => row.acceptedBy === 'product' && !row.truncated));
   assert.deepEqual(results.map(({ child, version }: { child: string; version: number }) => [child, version]), [[rules, 1], [delivery, 2]]);
   assert.ok(!context?.events.some(event => event.type === 'task.previous-output'));
   assert.equal(work.needsYou('product').filter(row => row.ticket === parent && row.kind === 'acceptance').length, 1);

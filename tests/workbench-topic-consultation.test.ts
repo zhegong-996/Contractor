@@ -114,10 +114,19 @@ test('项目会话按 Agent 隔离来源，同一请求重放只派一次，结�
     assert.ok(detail.report.summary.includes(summary));
     assert.equal(detail.result, undefined);
   }
-  const wantsChange = work.start('product', { project: 'store', topic: input.topic, title: '确需修改小屏', priority: 'normal',
-    request: '经人决定后再调整小屏', nonce: randomUUID(), material: [], agent: 'wrap-agent',
+  const source = work.postConversation('engineer', 'store', { topic: input.topic, text: '请核对小屏溢出', nonce: randomUUID() });
+  const sourceTask = { project: 'store', topic: input.topic, title: '确需修改小屏', priority: 'normal' as const,
+    request: '经人决定后再调整小屏', nonce: randomUUID(), material: [], agent: 'wrap-agent', sourceMessage: source.id };
+  for (const wrong of [{ topic: 'other' }, { topic: undefined }, { sourceMessage: randomUUID() }, { personal: true }]) {
+    assert.throws(() => work.start('product', { ...sourceTask, ...wrong }), { status: 409 });
+  }
+  const wantsChange = work.start('product', { ...sourceTask,
     target: work.overview('product').projects[0]!.deliveryTargets[0]!.ref }, undefined, true);
   assert.ok(wantsChange.ticket);
+  const thread = work.conversation('engineer', 'store', { topic: input.topic, message: source.id });
+  assert.deepEqual(thread.find(row => row.id === source.id)?.assigned.map(item => item.id), [wantsChange.ticket]);
+  assert.equal(work.detail('product', wantsChange.ticket).work.sourceMessage, source.id);
+  assert.equal(work.conversation('product', 'store', { topic: 'other' }).some(row => row.assigned.length), false);
   assert.ok(work.needsYou('engineer').some(item => item.ticket === wantsChange.ticket && item.kind === 'development'));
   assert.equal(work.detail('product', wantsChange.ticket).runs.length, 0);
 });

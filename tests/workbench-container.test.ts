@@ -5,6 +5,21 @@ import path from 'node:path';
 import os from 'node:os';
 import test from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
+import { containerEnvironment } from '../src/workbench/container-worker.ts';
+import { SandboxProviderError } from '../src/workbench/sandbox-provider.ts';
+
+test('容器预检、启动和停止沿用指定环境，不回落到别的服务或转发凭据', () => {
+  const local = { PATH: '/usr/bin', HOME: '/home/runner' };
+  const socket = 'unix:///work/contractor/docker.sock';
+  const config = { ...local, DOCKER_HOST: socket, HOME_TOKEN: 'do-not-forward', HTTPS_PROXY: 'private' };
+  assert.deepEqual(containerEnvironment(config), { ...local, DOCKER_HOST: socket });
+  assert.deepEqual(containerEnvironment({ ...config, DOCKER_CONTEXT: 'dedicated' }), { ...local, DOCKER_CONTEXT: 'dedicated' });
+  assert.deepEqual(containerEnvironment({ ...config, DOCKER_HOST: '' }), local);
+  for (const override of ['tcp://example.invalid:1234', 'unix://relative', 'unix:///local.sock?private']) {
+    assert.throws(() => containerEnvironment({ ...local, DOCKER_HOST: override }),
+      e => e instanceof SandboxProviderError && e.message.includes('管理员') && !e.message.includes(override));
+  }
+});
 
 test('Linux 容器两租户只读接单，停止等待原容器消失，恢复不重复领取', {
   skip: process.env.CONTRACTOR_TEST_CONTAINER !== '1', timeout: 60000,

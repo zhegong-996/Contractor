@@ -7,8 +7,8 @@ import { Button } from './components/button.tsx';
 import { TextArea } from './components/input.tsx';
 import { HarnessCallDetails } from './harness-settings.tsx';
 import { Markdown } from './markdown.tsx';
-import { personalChatRoute, settingsRoute } from './navigation.ts';
-import { Avatar, date, Empty, Failure, Loading, useActions, useStored } from './ui.tsx';
+import { personalChatRoute, routeFor, settingsRoute } from './navigation.ts';
+import { Avatar, date, Empty, Failure, Loading, useActions, useSessionScroll, useStored } from './ui.tsx';
 
 type Directory = ReturnType<Collaboration['personalConversations']>;
 type History = ReturnType<Collaboration['personalConversation']>;
@@ -28,15 +28,17 @@ export function PersonalChatPage({ workspace, project, conversation }: { workspa
   const profile = useData<Profile>('account/personal-agent', 4500);
   const configure = settingsRoute('account', 'agent', personalChatRoute(conversation, project), project);
   const [newChat, start] = useState(false);
-  const showComposer = !!conversation || newChat;
+  const firstChat = !!directory.data && !directory.error && !entries.length && !conversation;
+  const showComposer = firstChat || !!conversation || newChat;
+  const listScroll = useSessionScroll('my-conversations', { ready: !directory.isPending, visibleAt: conversation ?? String(newChat) });
   return <div className="split chat-split personal-chat" data-has-detail={showComposer}>
-    <aside className="split-list conversation-directory" aria-label="个人会话历史">
+    {!firstChat && <aside className="split-list conversation-directory" aria-label="个人会话历史">
       <div className="list-header"><div className="list-title"><h2>个人会话</h2>
         <Button size="sm" variant="outline" onClick={() => { start(true); window.location.hash = personalChatRoute(undefined, project); }}>
           <Plus />新会话
         </Button>
       </div></div>
-      <div className="list-scroll">
+      <div className="list-scroll" {...listScroll}>
         {directory.error ? <Failure error={directory.error} retry={() => void directory.refetch()} /> : directory.isPending ? <Loading />
           : entries.length ? entries.map(row => <a className="list-item" href={personalChatRoute(row.id, project)} key={row.id}
             aria-current={conversation === row.id ? 'page' : undefined} onClick={() => start(false)}>
@@ -46,17 +48,17 @@ export function PersonalChatPage({ workspace, project, conversation }: { workspa
         {directory.hasNextPage && <Button size="sm" variant="outline" disabled={directory.isFetching}
           onClick={() => void directory.fetchNextPage()}>加载更早会话</Button>}
       </div>
-    </aside>
+    </aside>}
     <div className="split-detail chat-detail">
       <header className="chat-heading">
         <div className="chat-heading-title">
-          <a className="chat-back" href={personalChatRoute(undefined, project)} onClick={() => start(false)} aria-label="返回个人会话列表"><ArrowLeft size={17} /></a>
+          {!firstChat && <a className="chat-back" href={personalChatRoute(undefined, project)} onClick={() => start(false)} aria-label="返回个人会话列表"><ArrowLeft size={17} /></a>}
           <Avatar kind="agent" value={profile.data?.title ?? '个人 Agent'} />
           <div><h1>{profile.data?.title ?? '个人 Agent'}</h1>
             <div className="inline-meta">{profile.data?.selection?.model && <span>{profile.data.selection.model}</span>}<span>仅本人可见</span></div>
           </div>
         </div>
-        <a className="text-button" href={configure}><Settings2 size={16} />配置 Agent</a>
+        {(conversation || profile.data?.enabled) && <a className="text-button" href={configure}><Settings2 size={16} />配置 Agent</a>}
       </header>
       {profile.error && <Failure error={profile.error} retry={() => void profile.refetch()} />}
       <PersonalChatThread key={conversation ?? 'new'} {...{ workspace, project, conversation, configure }} profile={profile.data} loadingProfile={profile.isPending}
@@ -73,8 +75,11 @@ function PersonalChatThread({ workspace, project, conversation, profile, loading
   const [draft, setDraft, finishDraft] = useStored('personal-chat-draft:' + workspace.actor + ':' + (conversation ?? 'new'), initial);
   const { busy, run } = useActions();
   const [sending, setSending] = useState(false);
-  const scroll = useRef<HTMLDivElement>(null);
-  const stick = useRef(true);
+  const { scrollPositions } = useActions();
+  const scrollKey = 'my-thread:' + (conversation ?? 'new');
+  const savedScroll = useSessionScroll(scrollKey, { ready: !conversation || !!data.data, preserveInitial: true });
+  const scroll = savedScroll.ref;
+  const stick = useRef(!scrollPositions.has(scrollKey));
   const rounds = data.error ? [] : [...new Map(data.data?.pages.slice().reverse().flatMap(page => page.rows.map(row => [row.id, row] as const))).values()];
   const last = rounds.at(-1);
   const waiting = last?.state === 'pending';
@@ -83,15 +88,27 @@ function PersonalChatThread({ workspace, project, conversation, profile, loading
     if (stick.current && scroll.current) scroll.current.scrollTop = scroll.current.scrollHeight;
   }, [last?.id, last?.state]);
   const author = workspace.actorProfile?.displayName ?? workspace.actor;
+  const available = profile?.choices.some(model => model.available);
+  const connect = available ? configure
+    : workspace.canManageServices ? settingsRoute('platform', 'models', personalChatRoute(conversation, project), project) : undefined;
+  const team = workspace.projects.find(p => p.id === project) ?? workspace.projects[0];
   return <div className="conversation-desk personal-chat-thread">
     <div className="conversation-scroll" ref={scroll} onScroll={event => {
+      savedScroll.onScroll(event);
       const panel = event.currentTarget;
       stick.current = panel.scrollHeight - panel.clientHeight - panel.scrollTop < 64;
     }}>
       {conversation && data.error ? <Failure error={data.error} retry={() => void data.refetch()} />
         : conversation && data.isPending || !conversation && loadingProfile ? <Loading />
-        : !rounds.length && <Empty title={profile?.enabled ? '与个人 Agent 对话' : '先为个人 Agent 配置模型'} icon={<Bot />}
-          action={!profile?.enabled && profile ? <a className="text-button" href={configure}>前往配置</a> : undefined} />}
+        : !rounds.length && profile && (profile.enabled
+          ? <Empty title="今天想一起解决什么？" icon={<Bot />}
+              description="可以先梳理问题、比较方案，决定后再去项目讨论。" />
+          : <Empty title={available ? '给个人 Agent 选一个模型' : '暂时没有可用模型'} icon={<Bot />}
+              description={available ? '保存后，就能在这里进行私人对话。'
+                : connect ? '在模型服务中连接并许可模型，然后为个人 Agent 选用。'
+                : '请联系平台管理员，为团队开通可用模型。'}
+              action={connect ? <a className="text-button" href={connect}>{available ? '选择模型' : '打开模型服务'}</a>
+                : team ? <a className="text-button" href={routeFor(team.id, 'chat', undefined, 'project')}>去项目讨论</a> : undefined} />)}
       <div className="timeline" aria-label="聊天记录">
         {data.hasNextPage && <Button size="sm" variant="ghost" className="self-start" disabled={data.isFetchingNextPage}
           onClick={async () => {
@@ -121,7 +138,9 @@ function PersonalChatThread({ workspace, project, conversation, profile, loading
         })}
       </div>
     </div>
-    {(!conversation || !!data.data && !data.error) && <form className="form conversation-composer" onSubmit={async event => {
+    {rounds.length > 0 && profile && !profile.enabled && <div className="info-callout" role="status">当前模型不可用，历史消息仍可查看。
+      {connect ? <a href={connect}>{available ? '换一个模型' : '打开模型服务'}</a> : '请联系平台管理员。'}</div>}
+    {(profile?.enabled || !!draft.text) && (!conversation || !!data.data && !data.error) && <form className="form conversation-composer" onSubmit={async event => {
       event.preventDefault();
       if (!draft.text.trim() || !profile?.enabled || waiting || busy) return;
       stick.current = true;
@@ -138,9 +157,14 @@ function PersonalChatThread({ workspace, project, conversation, profile, loading
         if (next.conversation !== conversation) window.location.hash = personalChatRoute(next.conversation, project);
       }
     }}>
-      <TextArea aria-label="发给我的 Agent" placeholder="输入消息…" rows={3} value={draft.text} maxLength={3000}
-        readOnly={sending && !conversation} disabled={!profile?.enabled} onChange={event => setDraft({ text: event.target.value, nonce: uid() })} />
-      <div className="form-actions"><span className="personal-context-note">{usesHistory ? '续聊参考最近 8 轮' : '会话历史仅供查看'}</span>
+      <TextArea aria-label="发给我的 Agent" placeholder={profile?.enabled ? '给个人 Agent 发消息…' : '连接模型后即可提问'} rows={2}
+        onKeyDown={event => {
+          if (event.key === 'Enter' && (event.metaKey || event.ctrlKey) && !event.nativeEvent.isComposing) {
+            event.preventDefault(); event.currentTarget.form?.requestSubmit();
+          }
+        }} value={draft.text} maxLength={3000}
+        readOnly={!profile?.enabled || sending && !conversation} onChange={event => setDraft({ text: event.target.value, nonce: uid() })} />
+      <div className="form-actions"><span className="personal-context-note">{usesHistory ? '仅自己可见 · 参考最近 8 轮' : '仅自己可见 · 不引用历史'}</span>
         <Button size="sm" type="submit" loading={sending} disabled={busy || waiting || !profile?.enabled || !draft.text.trim()}><Send />发送</Button></div>
     </form>}
   </div>;

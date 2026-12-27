@@ -47,8 +47,8 @@ export function ProjectPermissions({ project, actor, afterTransfer }: { project:
           <div className="inline-meta"><Pill>{roleLabel[row.effective]}</Pill>{!row.enabled && <Pill tone="amber">账号停用</Pill>}</div>
         </div>
         {!row.maintainer && <div className="actions">
-          {row.enabled && !row.platformReadOnly && <Button variant="ghost" size="sm" onClick={() => open({ kind: 'role', member: row })}>调整权限</Button>}
-          <Button variant="ghost" size="sm" onClick={() => open({ kind: 'remove', member: row })}>移除</Button>
+          {row.enabled && !row.platformReadOnly && <Button variant="ghost" size="sm" aria-label={'调整权限 · ' + (row.displayName ?? row.name) + '（' + row.name + '）'} onClick={() => open({ kind: 'role', member: row })}>调整权限</Button>}
+          <Button variant="ghost" size="sm" aria-label={'移除 · ' + (row.displayName ?? row.name) + '（' + row.name + '）'} onClick={() => open({ kind: 'remove', member: row })}>移除</Button>
         </div>}
       </div>)}
     </Section>
@@ -227,6 +227,18 @@ function PlatformDesk({ workspace, tab, returnTo, project }: { workspace: Overvi
   };
   return <div className="platform-workspace">
     {available.length > 0 && <aside className="platform-nav">
+      <label className="platform-compact-nav">平台管理
+        <select aria-label="平台管理导航" value={active?.key ?? ''}
+          onChange={e => { location.hash = settingsRoute('platform', e.target.value, returnTo, project); }}>
+          {!active && <option disabled value="">选择页面</option>}
+          {groups.map(group => {
+            const pages = group.items.filter(item => item.allowed);
+            return pages.length > 0 && <optgroup key={group.title} label={group.title}>
+              {pages.map(item => <option key={item.key} value={item.key}>{item.title}</option>)}
+            </optgroup>;
+          })}
+        </select>
+      </label>
       <div className="platform-nav-main">
       {workspace.org && <div className="platform-org"><span>当前组织</span><strong>{workspace.org.name}</strong></div>}
       <nav aria-label="平台管理导航">{groups.map(group => {

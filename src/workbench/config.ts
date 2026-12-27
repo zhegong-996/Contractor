@@ -26,7 +26,7 @@ export const goalSchema = z.object({ id, title, done: z.boolean().default(false)
 export const approvalStage = z.object({ id, title, members: z.array(member).min(1), requireAll: z.boolean().default(false) }).strict();
 export type ApprovalStage = z.infer<typeof approvalStage>;
 export const routineSchema = z.object({
-  id, title,
+  id, title, paused: z.boolean().optional(),
   cron: z.string().max(80).refine(value => {
     try { return digestSchedule(value).next(Date.now()) !== undefined; } catch { return false; }
   }, '请输入能够触发的五段式 cron'),
@@ -34,7 +34,8 @@ export const routineSchema = z.object({
   action: z.discriminatedUnion('kind', [
     z.object({ kind: z.literal('ticket'), title, request: z.string().trim().min(1).max(3000), topic: id.optional(), agent: id.optional() }).strict(),
     z.object({ kind: z.literal('consultation'), topic: id, text: z.string().trim().min(1).max(3000), agent: id }).strict(),
-    z.object({ kind: z.literal('next-version'), ticket: id, reason: z.string().trim().min(1).max(1000) }).strict(),
+    z.object({ kind: z.literal('next-version'), ticket: z.union([id, z.string().regex(/^[0-9a-f]{32}$/)]),
+      reason: z.string().trim().min(1).max(1000) }).strict(),
   ]),
 }).strict();
 const project = z.object({

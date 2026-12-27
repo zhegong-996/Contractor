@@ -52,8 +52,15 @@ export const humanCheckInput = z.object({
   previous: z.number().int().nonnegative(), head: z.string().regex(/^[a-f0-9]{40}$/).optional(),
 }).strict();
 
-export function freezeManualCases(cases: z.infer<typeof manualCasesInput> = []): ManualCase[] {
-  return cases.map((row, index) => ({ id: 'task-' + (index + 1), ...row }));
+export function freezeManualCases(cases: z.infer<typeof manualCasesInput> = [], previous?: ManualCase[]): ManualCase[] {
+  if (!previous) return cases.map((row, index) => ({ id: 'task-' + (index + 1), ...row }));
+  const unused = previous.slice();
+  // An edit is a new criterion. Moving an unchanged row must not relabel its historical evidence.
+  return cases.map((row, index) => {
+    const match = unused.findIndex(item => item.title === row.title && item.expectation === row.expectation);
+    const id = match >= 0 ? unused.splice(match, 1)[0]!.id : 'task-' + digest([row, index, previous.map(item => item.id)]).slice(0, 24);
+    return { ...row, id };
+  });
 }
 
 export function browserPlan(template?: DeliveryTemplate) {
@@ -150,3 +157,15 @@ export function openProductVerification(db: DatabaseSync) {
 
 export type ProductVerification = ReturnType<typeof openProductVerification>;
 export type ProductVerificationState = NonNullable<ReturnType<ProductVerification['state']>>;
+
+export const failedCaseInput = z.object({ kind: z.enum(['browser', 'manual']), id: caseId,
+  evidence: z.string().regex(/^[a-f0-9]{64}$/) }).strict();
+export type FailedCase = z.infer<typeof failedCaseInput>;
+
+export function failedCases(report?: ProductVerificationState): FailedCase[] {
+  return report?.cases.filter(row => row.state === 'failed').map(row => ({
+    id: row.id, kind: row.kind,
+    evidence: digest([row, report.head, row.kind === 'browser' ? report.execution?.proof?.checkId : undefined,
+      row.kind === 'browser' ? report.execution?.proof?.attempt : undefined]),
+  })) ?? [];
+}

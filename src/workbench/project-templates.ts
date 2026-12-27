@@ -1,6 +1,6 @@
 import { WorkbenchError } from './errors.ts';
 import { z } from 'zod';
-import { approvalStage, routineSchema, title, type Project } from './config.ts';
+import { approvalStage, modelRoute, routineSchema, title, type Project } from './config.ts';
 
 const id = z.string().regex(/^[a-z][a-z0-9-]{0,47}$/);
 const member = z.string().regex(/^[a-zA-Z0-9_-]{2,32}$/);
@@ -11,21 +11,24 @@ export const projectTemplateSchema = z.object({
   title: title.optional(),
   goals: z.array(z.object({ id, title }).strict()).max(40).default([]),
   topics: z.array(z.object({ id, title, parent: id.optional() }).strict()).max(40).default([]),
-  approvals: z.array(approvalStage).max(6).optional(),
-  routines: z.array(routineSchema).max(30).default([]),
-  modelRoutes: z.array(z.object({ purpose: z.enum(['personal', 'execution']), agent: id,
-    models: z.array(z.string().min(1).max(100)).min(1).max(4) }).strict()).max(60).optional(),
+  // Accept v1 files with member fields, but never carry those identities into another project.
+  approvals: z.array(approvalStage.partial({ members: true })).max(6).optional(),
+  routines: z.array(routineSchema.partial({ actor: true })).max(30).default([]),
+  modelRoutes: z.array(modelRoute).max(60).optional(),
 }).strict();
 export type ProjectTemplate = z.infer<typeof projectTemplateSchema>;
 
 /** 只导出可迁移配置：不含成员、凭据、交付仓库与额度策略。 */
 export function exportProjectTemplate(project: Project): ProjectTemplate {
+  const routines = project.routines.filter(row => row.action.kind !== 'next-version');
+  if (project.topics.length > 40 || project.goals.length > 40 || routines.length > 30)
+    throw new WorkbenchError('模板最多包含 40 个主题、40 个目标和 30 条例行任务。当前项目超出范围，未导出。', 409);
   return {
     kind: 'contractor-project-template', version: 1, title: project.title,
     goals: project.goals.map(goal => ({ id: goal.id, title: goal.title })),
     topics: project.topics.map(topic => ({ id: topic.id, title: topic.title, ...(topic.parent ? { parent: topic.parent } : {}) })),
-    ...(project.approvals && { approvals: project.approvals }),
-    routines: project.routines,
+    ...(project.approvals && { approvals: project.approvals.map(({ id, title, requireAll }) => ({ id, title, requireAll })) }),
+    routines: routines.map(({ id, title, cron, action }) => ({ id, title, cron, action })),
     ...(project.modelRoutes && { modelRoutes: project.modelRoutes.map(({ purpose, agent, models }) => ({ purpose, agent, models })) }),
   };
 }
@@ -61,9 +64,10 @@ export function materializeTemplate(template: ProjectTemplate, actor: string, ag
       throw new WorkbenchError('例行任务引用的主题不在此模板中。', 400);
     const next = action.kind === 'consultation'
       ? { kind: 'consultation' as const, topic: topicMap.get(action.topic) ?? action.topic, text: action.text, agent: action.agent }
-      : { kind: 'ticket' as const, title: action.title, request: action.request,
+      : { kind: 'ticket' as const, title: action.title, request: action.request, ...(action.agent && { agent: action.agent }),
         ...(action.topic && topicMap.has(action.topic) ? { topic: topicMap.get(action.topic) } : {}) };
-    return [{ id: routine.id, title: routine.title, cron: routine.cron, actor, action: next }];
+    // Copy the plan, never the old project's authority to run it or spend points.
+    return [{ id: routine.id, title: routine.title, cron: routine.cron, actor, paused: true, action: next }];
   });
   return {
     goals: template.goals.map(goal => ({ id: goal.id, title: goal.title, done: false })),

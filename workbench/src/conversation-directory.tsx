@@ -8,11 +8,11 @@ export function ConversationDirectory({ workspace, project, route }: PageProps) 
   const [filters, setFilters] = useStored('conversation-directory', { project: '', query: '', archived: false });
   const selected = workspace.projects.find(row => row.id === filters.project)?.id;
   const conversations = useConversations({ project: selected, q: filters.query.trim().slice(0, 240), archived: filters.archived });
-  const listScroll = useSessionScroll(JSON.stringify(['conversations', filters]), { visibleAt: route.item ?? route.tab });
+  const listScroll = useSessionScroll(JSON.stringify(['conversations', filters]), { ready: !conversations.isPending, visibleAt: route.item ?? route.tab });
   const { busy, run } = useActions();
   return <aside className="split-list conversation-directory" aria-label="会话列表">
     <div className="list-header">
-      <div className="list-title"><h1>会话</h1>
+      <div className="list-title"><h1>{filters.archived ? '已归档' : '最近讨论'}</h1>
         <IconButton label={filters.archived ? '查看最近会话' : '查看已归档会话'}
           aria-pressed={filters.archived} onClick={() => setFilters({ ...filters, archived: !filters.archived })}><Archive size={16} /></IconButton>
       </div>
@@ -33,7 +33,7 @@ export function ConversationDirectory({ workspace, project, route }: PageProps) 
           <a className="list-item" href={url} aria-current={current ? 'page' : undefined}>
             <div className="list-item-top">{row.ticket ? <ListChecks size={15} /> : <MessageSquare size={15} />}
               <strong>{row.title}</strong></div>
-            <div className="list-item-meta"><span>{row.projectTitle}</span>{row.source && <Source channel={row.source} />}
+            <div className="list-item-meta"><span>{row.projectTitle}</span>{row.source && row.source !== 'web' && <Source channel={row.source} />}
               {row.updatedAt && <time>{date(row.updatedAt)}</time>}</div>
           </a>
           <IconButton label={(row.archived ? '恢复会话 ' : '归档会话 ') + row.title} disabled={busy}

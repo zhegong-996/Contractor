@@ -27,11 +27,18 @@ export function ModelServices() {
     {!data.data && !data.error && <Loading />}
     {data.data && <div className="admin-provider-grid">{data.data.map(row => {
       const provider = modelProviders[row.provider];
+      const chat = new Map([['unsupported', '此服务不提供站内对话'], ['disconnected', '已断开，请重新连接'],
+        ['missing', '未连接'], ['not-authorized', '当前模型未获许可'], ['configured', '已选模型，实际对话时校验凭据']]);
+      const execution = new Map([['paused', '平台已暂停'], ['no-agent', '还没有项目执行 Agent'],
+        ['login-required', '凭据未就绪，请设备所有者检查'], ['candidate', '有可用执行端，派工前核对项目权限与额度'],
+        ['unconfirmed', '未确认可接单，请设备所有者检查连接']]);
       return <article className="admin-provider" key={row.provider}>
         <header><span className="admin-glyph"><provider.icon size={21} aria-hidden="true" /></span>
-          <Pill tone={row.enabled ? 'green' : 'amber'}>{row.enabled ? '允许执行' : '已暂停'}</Pill></header>
+          <Pill tone={row.enabled ? 'neutral' : 'amber'}>{row.enabled ? '策略已启用' : '已暂停'}</Pill></header>
         <div><h2>{provider.name}</h2><p>{provider.engine}</p></div>
         <dl>
+          <div><dt>个人对话</dt><dd>{chat.get(row.conversation)}</dd></div>
+          <div><dt>项目执行</dt><dd>{execution.get(row.execution)}</dd></div>
           <div><dt>平台服务配置</dt><dd>{row.registered ? '已保存' : row.removed ? '已删除' : '使用默认策略'}</dd></div>
           <div><dt>部署或连接登记</dt><dd>{row.configured ? '已登记' : '尚未登记'}</dd></div>
           <div><dt>模型范围</dt><dd>{row.models.length ? '限定 ' + row.models.length + ' 个模型' : '沿用 Agent 授权'}</dd></div>

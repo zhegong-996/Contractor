@@ -1,12 +1,13 @@
 import { checkRunLabel } from './check-run-label.ts';
 import { useLayoutEffect, useRef, useState } from 'react';
-import { ArrowLeft, ArrowRight, Bell, BellRing, Bot, Check, ChevronRight, CircleCheck, FileCheck2, GitBranch, GitPullRequest, History, Link2, ListChecks, LockKeyhole, MessageSquare, PanelRightClose, PanelRightOpen, Plus, ShieldCheck, ThumbsDown, ThumbsUp } from 'lucide-react';
+import { ArrowLeft, ArrowRight, Bell, BellRing, Bot, Check, ChevronRight, CircleCheck, FileCheck2, GitBranch, GitPullRequest, History, Link2, ListChecks, LockKeyhole, MessageSquare, PanelRightClose, PanelRightOpen, Plus, ShieldCheck, SlidersHorizontal, ThumbsDown, ThumbsUp } from 'lucide-react';
 import { api, uid, useData, useTickets, type Knowledge, type Ticket, type TicketRow, type TicketTopicContext } from './api.ts';
 import { AgentOptions, MaterialPicker } from './creation.tsx';
 import { Conversation } from './conversation.tsx';
 import { AcceptedEvidence } from './accepted-evidence.tsx';
 import { DeliveryVerification, StageChecks } from './work-evidence.tsx';
 import { WorkBoard, workStates, type BoardGrouping } from './work-board.tsx';
+import { AnswerControls, GrantButton, GrantScope, AcceptDevelopment } from './decision-controls.tsx';
 import { EngineeringReview } from './engineering-decisions.tsx';
 import { RunHistory } from './work-execution.tsx';
 import { eligibleExecutionDevices, ExecutionTargetPicker, useExecutionTargets } from './execution-target.tsx';
@@ -19,8 +20,8 @@ import { TicketPicker } from './components/ticket-picker.tsx';
 import { forest, type Branch } from './hierarchy.ts';
 import { TabsContent } from './components/page-tabs.tsx';
 import { Markdown } from './markdown.tsx';
-import { Avatar, date, Empty, Ext, Failure, Field, IconButton, KnowledgeGrantStatus, Loading, Modal, PageTabs, Pill, recoveryLabel, SearchBox, Section, short, Source,
-  Segments, TicketStatus, TopicOptions, topicName, useActions, useMediaQuery, useSessionScroll, useStored, Version } from './ui.tsx';
+import { Avatar, date, Empty, Ext, Failure, Field, IconButton, Loading, Modal, PageTabs, Pill, recoveryLabel, SearchBox, Section, short, Source,
+  Segments, TicketStatus, TopicOptions, topicName, useActions, useMediaQuery, useMobileLayout, useSessionScroll, useStored, Version } from './ui.tsx';
 
 const workTabs = [['activity', '协作动态'], ['execution', '执行记录'], ['delivery', '交付'], ['verification', '测试与验收'], ['context', '上下文']] as const;
 type WorkTab = (typeof workTabs)[number][0];
@@ -34,6 +35,7 @@ const recoveryActions: Record<string, string> = {
   'confirm-delegation': '由负责人确认子任务', 'review-required-child': '检查缺失或失效的子任务结果',
   'wait-child-results': '等待必需的子任务结果齐全', 'wait-ci': '等待本版提交的 CI 完成',
   'wait-deployment': '等待本版部署核对', 'check-delivery': '核对本版交付证据',
+  'approve-current-version': '审核当前版本的交付成果',
   'review-current-version': '验收当前版本', 'request-or-check-material': '核对资料或重新申请授权',
   'reconnect-original-runner': '连接原执行端，接续原工单', 'wait-native-retry': '等待调度器自动重试',
   'check-runner': '检查执行端、模型或成员凭据', 'review-mandate': '核对当前委托与权限',
@@ -47,7 +49,7 @@ function TicketRecovery({ ticket, project, workspace }: PageProps & { ticket: Ti
   const base = routeFor(project.id, 'work', ticket.id);
   const next = recovery.next;
   return <Section title={recoveryLabel(recovery.kind) ?? '本版待处理'} action={<Version version={recovery.version} />}>
-    <p>{recoveryActions[next] ?? '查看当前工单的处理依据'}</p>
+    <p>{['delegation-rejected', 'receipt-invalid'].includes(recovery.kind) ? ticket.report?.summary : recoveryActions[next] ?? '查看当前工单的处理依据'}</p>
     <div className="inline-meta">
       {!!recovery.owners.length && <span>处理人 {recovery.owners.map(owner => owner === workspace.actor ? '我' : owner).join('、')}</span>}
       {recovery.retryAt && <span>预计重试 {date(recovery.retryAt, true)}</span>}
@@ -56,6 +58,7 @@ function TicketRecovery({ ticket, project, workspace }: PageProps & { ticket: Ti
       {['authorize-material', 'request-or-check-material'].includes(next) && <a href={base + '?tab=context'}>资料与授权</a>}
       {next === 'confirm-topic-basis' && <a href={base + '?tab=context'}>核对主题依据</a>}
       {['wait-ci', 'wait-deployment', 'check-delivery'].includes(next) && <a href={base + '?tab=delivery'}>查看本版交付</a>}
+      {next === 'approve-current-version' && <a href={base + '?tab=delivery'}>查看成果与审批进度</a>}
       {['review-current-version', 'complete-product-checks'].includes(next) && <a href={base + '?tab=verification'}>查看测试与验收</a>}
       {['restore-old-runner', 'reconnect-original-runner', 'check-runner'].includes(next) && <a href={routeFor(project.id, 'agents', undefined, 'devices')}>查看执行端</a>}
     </div>
@@ -87,7 +90,7 @@ export function WorkPage(props: PageProps) {
   const fromChat = route.conversationOrigin;
   const chatProject = workspace.projects.find(item => item.id === fromChat?.project);
   const chatTopic = chatProject?.topics.find(topic => topic.id === fromChat?.item)?.id;
-  const backToChat = chatProject && conversationRoute({ project: chatProject.id, item: chatTopic, tab: fromChat?.tab, reply: fromChat?.reply });
+  const backToChat = chatProject && conversationRoute({ project: chatProject.id, item: chatTopic, tab: fromChat?.tab, reply: fromChat?.reply, message: fromChat?.message });
   const status = ({ active: 'running', acceptance: 'review', accepted: 'done', answered: 'done', ended: 'closed' } as Record<string, string>)[filters.status] ?? filters.status;
   const listScroll = useSessionScroll(JSON.stringify(['work-list', project.id, scope, filters]), { visibleAt: route.item });
   const tickets = useTickets({ ...(scope === 'mine' ? { mine: true } : scope === 'watching' ? { watching: true } : { project: project.id, topic: filters.topic }),
@@ -104,14 +107,18 @@ export function WorkPage(props: PageProps) {
     ready: !route.item || data.data?.project === project.id && data.data.id === route.item,
     preserveInitial: !!route.decision || (tab === 'delivery' || tab === 'verification') && !!route.revision,
   });
-  const scopeFilter = <Segments label="任务范围" items={[[ 'project', '项目任务' ], [ 'mine', '我的研发任务' ], [ 'watching', '我关注的' ]]} value={scope} onChange={next => {
+  const compact = useMobileLayout();
+  const [filterOpen, setFilterOpen] = useState(false);
+  const [filterClosing, setFilterClosing] = useState(false);
+  const scopes = [['project', '项目任务'], ['mine', '我的研发任务'], ['watching', '我关注的']] as const;
+  const changeScope = (next: string) => {
     setScope(next);
     if ((route.projectWork || route.myWork) && next !== scope) go(project.id, 'work');
-  }} />;
+  };
+  const scopeFilter = <Segments label="任务范围" items={scopes} value={scope} onChange={changeScope} />;
   const viewFilter = <Segments label="任务视图" items={[[ 'board', '看板' ], [ 'list', '列表' ]]} value={view} onChange={setView} />;
-  const taskFilters = <>
-    <SearchBox label="搜索工单" value={filters.query} onChange={query => setFilters({ ...filters, query })} />
-    <div className="filters">
+  const search = <SearchBox label="搜索工单" value={filters.query} onChange={query => setFilters({ ...filters, query })} />;
+  const selects = <div className="filters">
       {scope === 'project' && <select aria-label="筛选主题" value={filters.topic} onChange={e => {
         if (route.projectWork && !route.item) window.location.hash = projectWorkRoute(project.id, e.target.value);
         else setFilters({ ...filters, topic: e.target.value });
@@ -119,22 +126,41 @@ export function WorkPage(props: PageProps) {
       <select aria-label="筛选状态" value={status} onChange={e => setFilters({ ...filters, status: e.target.value })}>
         <option value="all">全部状态</option>{workStates.map(({ id, title }) => <option value={id} key={id}>{title}</option>)}
       </select>
-    </div>
-  </>;
+    </div>;
+  const grouping = view === 'board' && <select aria-label="看板分组" value={group} onChange={e => setGroup(e.target.value as BoardGrouping)}>
+    <option value="status">按状态分组</option><option value="priority">按优先级分组</option>
+  </select>;
   const add = () => openTask({ topic: scope === 'project' && filters.topic || undefined });
+  const count = [scope === 'project' && filters.topic, status !== 'all', view === 'board' && group !== 'status'].filter(Boolean).length;
+  const quickControls = <div className="compact-work-controls">
+    <div className="work-switches">
+      <select aria-label="任务范围" value={scope} onChange={e => changeScope(e.target.value)}>
+        {scopes.map(([key, title]) => <option value={key} key={key}>{title}</option>)}
+      </select>
+      {viewFilter}
+      {project.mayDispatch && <Button size="icon-sm" aria-label="新建工单" title="新建工单" onClick={add}><Plus size={18} /></Button>}
+    </div>
+    <div className="work-search">{search}
+      <Button variant={count ? 'secondary' : 'ghost'} aria-haspopup="dialog" onClick={() => setFilterOpen(true)}>
+        <SlidersHorizontal size={15} />筛选{count ? ' · ' + count : ''}
+      </Button>
+    </div>
+    {filterOpen && <Modal title="筛选任务" visibility={{ open: !filterClosing, dismiss: () => setFilterClosing(true) }}
+      close={() => { setFilterOpen(false); setFilterClosing(false); }}>
+      <div className="compact-work-filters">{selects}{grouping}
+        <Button onClick={() => setFilterClosing(true)}>查看结果</Button>
+      </div>
+    </Modal>}
+  </div>;
   if (view === 'board' && !route.item) return <section className="work-desk" aria-label="任务">
-    <header className="work-desk-header">
+    {compact ? quickControls : <header className="work-desk-header">
       <div className="work-desk-title"><h1>任务</h1>
         {project.mayDispatch && <Button size="sm" onClick={add}><Plus size={16} />新建工单</Button>}</div>
       <div className="work-desk-controls">
         <div className="work-desk-views">{scopeFilter}{viewFilter}</div>
-        <div className="work-desk-filters">{taskFilters}
-          <select aria-label="看板分组" value={group} onChange={e => setGroup(e.target.value as BoardGrouping)}>
-            <option value="status">按状态分组</option><option value="priority">按优先级分组</option>
-          </select>
-        </div>
+        <div className="work-desk-filters">{search}{selects}{grouping}</div>
       </div>
-    </header>
+    </header>}
     {shown.length > 0 && <WorkBoard tickets={shown} workspace={workspace} project={project} mine={scope !== 'project'} group={group}
       origin={{ project: project.id, topic: routedTopic, scoped: !!route.projectWork, mine: scope === 'mine' }}
       scrollKey={JSON.stringify(['work-board', project.id, scope, group, filters])} />}
@@ -143,10 +169,10 @@ export function WorkPage(props: PageProps) {
   </section>;
   return <div className="split" data-has-detail={!!route.item}>
     {view === 'list' && <aside className="split-list" aria-label="项目工单列表">
-      <div className="list-header">
+      {compact ? quickControls : <div className="list-header">
         <div className="list-title"><h1>任务</h1>{project.mayDispatch && <IconButton label="新建工单" onClick={add}><Plus /></IconButton>}</div>
-        {scopeFilter}{viewFilter}{taskFilters}
-      </div>
+        {scopeFilter}{viewFilter}{search}{selects}
+      </div>}
       <div className="list-scroll" {...listScroll}>
         {(scope !== 'project' ? workspace.projects : [project]).map(home => {
           const roots = forest(shown.filter(item => item.work.project === home.id), item => item.work.parent);
@@ -195,6 +221,26 @@ function TaskBranch({ branch, home, current }: { branch: Branch<TicketRow>; home
   </div>;
 }
 
+function TicketTitle({ title }: { title: string }) {
+  const ref = useRef<HTMLHeadingElement>(null);
+  const [expanded, toggle] = useState(false);
+  const [clipped, showToggle] = useState(false);
+  useLayoutEffect(() => {
+    const element = ref.current;
+    if (!element || expanded) return;
+    const measure = () => showToggle(element.scrollHeight > element.clientHeight + 1);
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, [title, expanded]);
+  return <div className="work-subject">
+    <h1 id="ticket-title" ref={ref} data-expanded={expanded}>{title}</h1>
+    {(clipped || expanded) && <button type="button" className="text-button" aria-expanded={expanded} aria-controls="ticket-title"
+      onClick={() => toggle(value => !value)}>{expanded ? '收起标题' : '展开完整标题'}</button>}
+  </div>;
+}
+
 function TicketDetail(props: PageProps & { ticket: Ticket; tab: WorkTab }) {
   const { ticket, tab, workspace, project, route } = props;
   const wide = useMediaQuery('(min-width: 1280px)');
@@ -210,11 +256,12 @@ function TicketDetail(props: PageProps & { ticket: Ticket; tab: WorkTab }) {
     ? { name: topic.title, href: routeFor(project.id, 'chat', topic.id) }
     : !ticket.work.topic ? { name: '项目讨论', href: routeFor(project.id, 'chat', undefined, 'project') } : undefined;
   const decision = workspace.needsYou.find(d => d.ticket === ticket.id && (d.kind === 'development' || d.kind === 'development-returned'));
+  const pendingHere = workspace.needsYou.filter(item => item.actionable && item.ticket === ticket.id);
   const routedDecision = workspace.needsYou.find(d => d.ticket === ticket.id && d.id === route.decision);
   const detailRef = useRef<HTMLDivElement>(null);
   const focus = routedDecision && (routedDecision.kind === 'answer' ? 'answer-' + routedDecision.card
     : routedDecision.kind === 'access' ? 'access-' + routedDecision.subject
-    : routedDecision.kind === 'acceptance' ? 'acceptance'
+    : routedDecision.kind === 'acceptance' || routedDecision.kind === 'approval' ? 'acceptance'
     : routedDecision.kind === 'delivery' ? 'delivery-evidence'
     : routedDecision.kind.startsWith('engineering-') ? 'engineering'
     : routedDecision.kind.startsWith('development') ? 'development' : 'recovery');
@@ -223,13 +270,13 @@ function TicketDetail(props: PageProps & { ticket: Ticket; tab: WorkTab }) {
     const frame = requestAnimationFrame(() => {
       const target = Array.from(detailRef.current?.querySelectorAll<HTMLElement>('[data-decision-focus]') ?? [])
         .find(node => node.dataset.decisionFocus === focus);
-      target?.scrollIntoView({ block: 'nearest' });
+      target?.scrollIntoView({ block: focus === 'acceptance' ? 'start' : 'nearest' });
       target?.focus({ preventScroll: true });
     });
     return () => cancelAnimationFrame(frame);
   }, [focus, tab]);
   const status = ticket.work.handoff && !ticket.work.handoff.completedAt && !ticket.work.handoff.cancelledAt;
-  const agentChoices = workspace.agents.filter(a => a.active && a.projects.includes(project.id)
+  const agentChoices = workspace.agents.filter(a => a.activeProjects.includes(project.id)
     && (!ticket.work.personal || a.kind === 'personal' && a.owner === ticket.work.requester)
     && (!ticket.work.development || project.deliveryTargets.some(ref => ref.externalId === ticket.work.development!.repository
       && ref.eligibleAgents.includes(a.id))));
@@ -262,15 +309,15 @@ function TicketDetail(props: PageProps & { ticket: Ticket; tab: WorkTab }) {
   const send = (action: string, data: unknown, message: string) => run(() => api('ticket/' + ticket.id + '/' + action, data), message);
   const upcoming = ticket.work.version ?? 1;
   const executionActions = (canResume || canHandoff || canSwitch || actions.stop) && <div className="actions context-actions">
-    {canResume && <Button variant="outline" size="sm" onClick={() => setDialog('resume')}>{ticket.materialHidden ? '重新申请查阅' : '接续执行'}</Button>}
+    {canResume && <Button variant="outline" size="sm" onClick={() => setDialog('resume')}>{ticket.materialHidden ? '重新申请查阅' : ticket.recovery?.kind === 'delegation-rejected' ? '调整后接续' : '接续执行'}</Button>}
     {canSwitch && <Button variant="outline" size="sm" onClick={() => setDialog('switch')}>切换执行端</Button>}
     {canHandoff && <Button variant="outline" size="sm" onClick={() => setDialog('handoff')}>交接 Agent</Button>}
-    {actions.stop && <Button variant="ghost" size="sm" onClick={() => setDialog('stop')}>停止工单</Button>}
+    {actions.stop && <Button variant="ghost" size="sm" onClick={() => setDialog('stop')}>{ticket.recovery?.kind === 'delegation-rejected' && ticket.work.parent ? '结束本次子任务' : '停止工单'}</Button>}
   </div>;
   return <div className="ticket-shell" ref={detailRef}>
     <div className="ticket-top">
       <div className="ticket-title-line">
-        <h1>{ticket.title}</h1>
+        <TicketTitle key={ticket.id} title={ticket.title} />
         <div className="ticket-top-actions">
           <IconButton label={ticket.watching ? '取消关注' : '关注工单'} aria-pressed={ticket.watching} disabled={busy}
             onClick={() => void send('watch', { active: !ticket.watching }, ticket.watching ? '已取消关注' : '已关注工单')}>
@@ -280,6 +327,10 @@ function TicketDetail(props: PageProps & { ticket: Ticket; tab: WorkTab }) {
           {project.mayDispatch && <IconButton label="新建子工单" onClick={() => props.openTask({ parent: ticket.id, topic: ticket.work.topic })}><Plus /></IconButton>}
         </div>
       </div>
+      {pendingHere.length > 1 && <div className="ticket-decision-state">
+        本单还有 {pendingHere.length} 项分别处理 · {Array.from(new Set(pendingHere.map(item =>
+          item.kind === 'answer' ? '回复 Agent' : item.kind === 'engineering-request' ? '研发决策' : item.title))).join('、')}
+      </div>}
       {route.decision && !routedDecision && <span className="ticket-decision-state" role="status">这项待办已处理或已更新</span>}
       <div className="ticket-head-meta">{viewedVersion ? <>
         <Pill tone={versionAccepted ? 'green' : 'neutral'}>{versionAccepted ? '已验收'
@@ -287,7 +338,9 @@ function TicketDetail(props: PageProps & { ticket: Ticket; tab: WorkTab }) {
         <Version version={viewedVersion.version} />
       </> : <><TicketStatus ticket={ticket} /><Version version={ticket.work.version} /></>}
         <code title={ticket.id}>{short(ticket.id)}</code>
-        <Source channel={ticket.work.source} />
+        {ticket.work.source !== 'web' && <Source channel={ticket.work.source} />}
+        {ticket.work.sourceMessage && <a className="text-button" href={conversationRoute({ project: project.id, item: ticket.work.topic,
+          tab: ticket.work.topic ? undefined : 'project', message: ticket.work.sourceMessage })}>原讨论</a>}
         {discussion && <a className="ticket-discussion" href={discussion.href} aria-label={'返回讨论 ' + discussion.name}>
           <MessageSquare size={14} aria-hidden="true" /><span>{discussion.name}</span>
         </a>}
@@ -305,9 +358,23 @@ function TicketDetail(props: PageProps & { ticket: Ticket; tab: WorkTab }) {
         <TabsContent className="ticket-tab" value="activity">
           {!viewedVersion && ticket.requiredChildren.length > 0 && <section className="revision-note" aria-label="必需子任务">
             <h3>{ticket.requiredChildren.length} 项必需结果，已齐 {ticket.requiredChildren.filter(row => row.ready).length} 项</h3>
-            {ticket.requiredChildren.map(row => <div className="record-row" key={row.duty}>
-              {row.child ? <a href={routeFor(project.id, 'work', row.child)}>{row.title}</a> : <span>{row.title}</span>}
-              <span>{row.executor && <small>{row.executor.agent}{row.executor.device && ' · ' + row.executor.device} · 执行 #{row.executor.run}　</small>}{row.state}</span></div>)}
+            {ticket.requiredChildren.map(row => {
+              const href = row.child && routeFor(project.id, 'work', row.child, row.proof ? 'delivery' : undefined)
+                + (row.proof ? '&revision=' + row.proof.revision : '');
+              return <div className="child-progress" key={row.duty}>
+                <div>{href ? <a href={href}>{row.title}{row.proof && ' · 第 ' + row.proof.version + ' 版'}</a> : <strong>{row.title}</strong>}
+                  {row.decision ? <a href={routeFor(project.id, 'inbox') + '?decision=' + row.decision}>确认分派</a>
+                    : <span>{row.state}{row.owner && ' · ' + memberName(row.owner)}</span>}</div>
+                {row.proof && <p>{row.proof.summary}</p>}
+                {(row.executor || row.proof) && <small>
+                  {row.executor && row.child && <a href={runRoute(project.id, row.child, row.executor.run)}>
+                    {row.executor.agent} · 查看执行</a>}
+                  {row.proof && <span>{memberName(row.proof.checkedBy)} 已验收
+                    {!!row.proof.citations && ' · ' + row.proof.citations + ' 项引用'}
+                    {!!row.proof.attachments && ' · ' + row.proof.attachments + ' 份附件'}</span>}
+                </small>}
+              </div>;
+            })}
           </section>}
           {ticket.work.development && <CurrentCodeReview ticket={ticket} />}
           {!viewedVersion && <EngineeringReview key={ticket.id} ticket={ticket} project={project} />}
@@ -320,7 +387,7 @@ function TicketDetail(props: PageProps & { ticket: Ticket; tab: WorkTab }) {
               <h2>{decision.title}</h2>{decision.detail && <p>{decision.detail}</p>}
               <div className="actions">
                 {decision.kind === 'development' ? <>
-                  <Button size="sm" type="button" disabled={busy} onClick={() => void send('approve-development', { offer: decision.id }, '已确认接单')}>接单</Button>
+                  <AcceptDevelopment ticket={ticket.id} offer={decision.id} />
                   <Button size="sm" type="button" variant="outline" onClick={() => setDialog('respond')}>拒接或退回</Button>
                 </> : <Button size="sm" type="button" onClick={() => setDialog('reoffer')}>重新安排</Button>}
               </div>
@@ -344,6 +411,7 @@ function TicketDetail(props: PageProps & { ticket: Ticket; tab: WorkTab }) {
           ? <DeliveryVersion {...props} ticket={ticket} revision={historicalRevision} />
           : <Delivery {...props} ticket={ticket} />}</TabsContent>
         <TabsContent className="ticket-tab" value="verification">
+          <VersionPicker ticket={ticket} revision={historicalRevision} href={testVersionLink} />
           <TicketVerification key={historicalRevision ?? ticket.result?.revision ?? 'plan'} {...props} ticket={ticket} revision={historicalRevision}
             deliveryHref={detailLink('delivery') + (historicalRevision ? '&revision=' + encodeURIComponent(historicalRevision) : '')}
             selectVersion={revision => { window.location.hash = testVersionLink(revision); }} />
@@ -351,7 +419,7 @@ function TicketDetail(props: PageProps & { ticket: Ticket; tab: WorkTab }) {
         <TabsContent className="ticket-tab" value="context"><ContextPanel {...props} ticket={ticket} /></TabsContent>
       </PageTabs>
       {side && <aside className="inspector" aria-label="工单属性">
-        <h2>工单属性</h2>
+        <h2>{viewedVersion ? '工单现状' : '工单属性'}</h2>
         <dl className="facts">
           <dt>状态</dt><dd><TicketStatus ticket={ticket} /></dd>
           <dt>当前版本</dt><dd><Version version={ticket.work.version ?? 1} /></dd>
@@ -396,30 +464,10 @@ function TicketOutcomes({ ticket, project }: PageProps & { ticket: Ticket }) {
 }
 
 function Question({ ticket, question }: { ticket: string; question: Ticket['questions'][number] }) {
-  const [text, setText] = useStored('answer:' + ticket + ':' + question.id, '');
-  const { busy, run } = useActions();
-  async function answer(choice?: number) {
-    const origin = window.location.hash;
-    const response = await run(() => api<{ status: 'submitted' | 'already-handled'; reply?: string }>('ticket/' + ticket + '/answer', { card: question.id, nonce: uid(),
-      ...(choice === undefined ? { text: text.trim() } : { choice }) }), result => result.status === 'already-handled' ? '问题已处理，已保留原答复' : '答复已提交');
-    if (response) setText('');
-    if (response?.status === 'already-handled' && response.reply && window.location.hash === origin) {
-      const [path, query] = window.location.hash.split('?');
-      const params = new URLSearchParams(query);
-      params.set('reply', response.reply);
-      window.location.hash = path + '?' + params;
-    }
-  }
   return <article className="decision-box decision-focus" data-decision-focus={'answer-' + question.id} tabIndex={-1}>
     <span className="decision-mark"><Bot size={19} /></span><div>
-      <h2>{question.title}</h2><p>{question.text}</p>
-      {question.options.length > 0 && <div className="actions">
-        {question.options.map((value, i) => <Button key={i} size="sm" type="button" variant="outline" disabled={busy} onClick={() => void answer(i)}>{value}</Button>)}
-      </div>}
-      <form className="reply-form" onSubmit={event => { event.preventDefault(); void answer(); }}>
-        <Input aria-label={'答复：' + question.title} placeholder="补充答复" value={text} onChange={e => setText(e.target.value)} maxLength={3500} />
-        <Button size="sm" type="submit" disabled={busy || !text.trim()}>答复</Button>
-      </form>
+      <span className="category-label">执行中的 Agent 提问</span><h2>{question.title}</h2><p>{question.text}</p>
+      <AnswerControls ticket={ticket} question={question} />
     </div>
   </article>;
 }
@@ -461,7 +509,7 @@ function TicketCommand({ name, ticket, close, project, workspace, nextVersion, a
   }}>
     {name === 'stop' && <p>停止将结束本次委托。已记录的执行、提交与验收证据会保留。</p>}
     {name === 'handoff' && <p>工作台会先等待旧执行退出，再请新执行人确认所需资料。</p>}
-    {name === 'switch' && <p>当前执行端为 {ticket.device?.name ?? '工作台运行时'}。收到旧执行的停止回执并核对权限后，才会接续原工单。</p>}
+    {name === 'switch' && <p>当前执行端为 {ticket.device?.name ?? '工作台主机'}。收到旧执行的停止回执并核对权限后，才会接续原工单。</p>}
     {['handoff','reoffer'].includes(name) && <Field label="接续 Agent"><select name="agent" required value={agent} onChange={event => {
       setAgent(event.target.value); setDevice('');
     }}><AgentOptions agents={agentChoices} /></select></Field>}
@@ -559,27 +607,40 @@ function DeliveryChanges({ ticket }: { ticket: Ticket }) {
   </Section>;
 }
 
-function TicketFeedback({ ticket, revision, actor }: { ticket: Ticket; revision?: string; actor: string }) {
+function TicketFeedback({ ticket, revision, actor }: { ticket: Ticket; revision: string; actor: string }) {
   const { run, busy } = useActions();
-  const [note, setNote] = useState('');
-  const mine = revision ? ticket.feedback.find(row => row.revision === revision && row.actor === actor) : undefined;
-  if (!revision) return null;
-  const ups = ticket.feedback.filter(row => row.sentiment === 'up').length;
-  const downs = ticket.feedback.filter(row => row.sentiment === 'down').length;
-  const vote = (sentiment: 'up' | 'down') => {
+  const votes = ticket.feedback.filter(row => row.revision === revision);
+  const mine = votes.find(row => row.actor === actor);
+  const [note, setNote] = useState(mine?.note ?? '');
+  const changed = note.trim() !== (mine?.note ?? '');
+  const send = async (sentiment: 'up' | 'down' | 'withdraw') => {
     if (busy) return;
-    void run(() => api('ticket/' + ticket.id + '/feedback', { revision, sentiment, note }), '反馈已记录');
+    const withdrawing = sentiment === 'withdraw';
+    const done = await run(() => api('ticket/' + ticket.id + '/feedback', { revision, sentiment,
+      ...(withdrawing ? {} : { note }) }), withdrawing ? '已撤回本版反馈' : '反馈已记录');
+    if (done && withdrawing) setNote('');
   };
-  return <div className="feedback-line">
-    <span className="muted-text">本版反馈</span>
-    <Button size="sm" variant="ghost" aria-pressed={mine?.sentiment === 'up'} onClick={() => vote('up')}>
-      <ThumbsUp size={14} />{ups || ''}</Button>
-    <Button size="sm" variant="ghost" aria-pressed={mine?.sentiment === 'down'} onClick={() => vote('down')}>
-      <ThumbsDown size={14} />{downs || ''}</Button>
-    <Input className="feedback-note" aria-label="反馈补充说明" placeholder="补充一句改进建议（可选）" value={note} maxLength={1000}
-      onChange={event => setNote(event.target.value)} />
-    {downs > 0 && <small className="muted-text">差评会汇总给项目维护人决定改进动作。</small>}
-  </div>;
+  return <>
+    <div className="feedback-line" role="group" aria-label="本版反馈">
+      <span className="muted-text">本版反馈</span>
+      {(['up', 'down'] as const).map(value => {
+        const count = votes.filter(row => row.sentiment === value).length;
+        const pressed = mine?.sentiment === value;
+        const action = pressed ? changed ? '更新' : '撤回' : '';
+        const label = action + (value === 'up' ? '有帮助' : '需要改进');
+        const Icon = value === 'up' ? ThumbsUp : ThumbsDown;
+        return <Button key={value} size="sm" variant="ghost" disabled={busy} title={label}
+          aria-label={label + ' · ' + count + ' 票'} aria-pressed={pressed}
+          onClick={() => send(pressed && !changed ? 'withdraw' : value)}><Icon size={15} />{count || ''}</Button>;
+      })}
+      <Input className="feedback-note" aria-label="反馈补充说明" placeholder="给维护人的建议（选填）" value={note} maxLength={1000}
+        onChange={event => setNote(event.target.value)} />
+    </div>
+    {votes.some(row => row.note && row.actor !== actor) && <details className="minor-disclosure">
+      <summary>查看本版改进建议</summary>
+      {votes.filter(row => row.note && row.actor !== actor).map(row => <p key={row.actor}>{row.actor} · {row.note}</p>)}
+    </details>}
+  </>;
 }
 
 function ApprovalPanel({ ticket }: { ticket: Ticket }) {
@@ -591,15 +652,19 @@ function ApprovalPanel({ ticket }: { ticket: Ticket }) {
   return <Section title="审批进度" action={approval.completedAt
     ? <Pill tone="green">已通过</Pill> : <Pill tone="amber">第 {approval.stage + 1} / {approval.stages.length} 阶段</Pill>}>
     <ol className="approval-stages">
-      {approval.stages.map((stage, index) => <li key={stage.title} className={index < approval.stage || approval.completedAt ? 'done' : index === approval.stage ? 'current' : ''}>
-        <span>{stage.title}</span><small>{stage.members.join('、')}</small></li>)}
+      {approval.stages.map((stage, index) => <li key={index} className={index < approval.stage || approval.completedAt ? 'done' : index === approval.stage ? 'current' : ''}>
+        <span>{stage.title}</span><small>{stage.requireAll ? '全部同意' : '任一同意'} · {stage.members.join('、')}</small>
+        {stage.requireAll && index === approval.stage && <small>待处理 {stage.members.filter(member =>
+          !approval.history.some(row => row.stage === index && row.actor === member)).join('、')}</small>}</li>)}
     </ol>
     {!!approval.history.length && <div className="detail-stack">{approval.history.map(row => <div className="record-row" key={row.actor + ':' + row.at}>
       <strong>{row.actor} 已同意第 {row.stage + 1} 阶段</strong><time>{date(row.at, true)}</time>
       {row.note && <p className="muted-text">{row.note}</p>}</div>)}</div>}
     {approval.mine && current && <form className="form approval-form" onSubmit={event => {
       event.preventDefault();
-      void run(() => api('ticket/' + ticket.id + '/approve', { note: note.trim() || undefined }), '本阶段已同意');
+      void run(() => api('ticket/' + ticket.id + '/approve', {
+        revision: approval.revision, stage: approval.stage, note: note.trim() || undefined,
+      }), '已记录你的同意');
     }}>
       <Input aria-label="审批意见" placeholder="审批意见（可选）" value={note} maxLength={1000} onChange={event => setNote(event.target.value)} />
       <Button type="submit" disabled={busy}>同意「{current.title}」</Button>
@@ -607,10 +672,70 @@ function ApprovalPanel({ ticket }: { ticket: Ticket }) {
   </Section>;
 }
 
+function readyToRead(ticket: Ticket) {
+  return !!ticket.result?.text.trim() && !ticket.materialHidden && (ticket.result.version ?? 1) === (ticket.work.version ?? 1);
+}
+
+function CurrentOutcome({ ticket, project, workspace, review }: PageProps & { ticket: Ticket; review?: boolean }) {
+  const { result } = ticket;
+  const { accepted } = ticket.work;
+  const readable = readyToRead(ticket);
+  const conversation = accepted && (ticket.work.topic || ticket.work.sourceMessage)
+    ? conversationRoute({ project: project.id, item: ticket.work.topic, tab: ticket.work.topic ? undefined : 'project',
+      message: ticket.work.sourceMessage })
+    : undefined;
+  return <div className="detail-stack decision-focus" data-decision-focus="acceptance" tabIndex={-1}>
+    {review && <section className="review-request"><strong>本次要求</strong><p>{ticket.request}</p></section>}
+    <Section title="当前成果" action={<Version version={ticket.work.version} />}>
+      {ticket.materialHidden ? <div className="info-callout"><LockKeyhole size={16} />
+        <span>{ticket.requests.some(r => r.state === 'revoked') ? '资料授权已收回。' : '此成果当前受限。'}{accepted ? '验收记录仍可查阅。' : ''}</span></div>
+        : readable && result ? <><Markdown text={result.text} /><div className="inline-meta">成果修订 <code>{short(result.revision, 12)}</code>
+          {!!result.sources.length && <a href={routeFor(project.id, 'work', ticket.id, 'context')}>核对本轮资料（{result.sources.length}）</a>}</div></>
+        : <p className="muted-text">{result ? '本版成果不完整，请先核对执行记录。' : '尚未提交本版成果。'}</p>}
+      {accepted && <div className="acceptance-line"><CircleCheck size={17} /><span>{accepted.actor} 已验收 · {date(accepted.at, true)}</span>
+        {accepted.commit && <code>{short(accepted.commit, 12)}</code>}</div>}
+      {!review && readable && result && ticket.canFeedback && <TicketFeedback key={result.revision} ticket={ticket} revision={result.revision} actor={workspace.actor} />}
+      <ApprovalPanel key={ticket.id + ':' + ticket.approval?.revision + ':' + ticket.approval?.stage} ticket={ticket} />
+      {(conversation || ticket.candidate) && <div className="actions outcome-links">
+        {conversation && <a className="text-button" href={conversation}>
+          <MessageSquare size={15} />回到发起对话</a>}
+        {ticket.candidate && <a className="text-button" href={routeFor(project.id, 'knowledge', ticket.candidate, ticket.candidateTab)}>
+          {ticket.candidateTab === 'review' ? '查看知识候选' : '查看关联知识'} <ArrowRight size={15} /></a>}
+      </div>}
+    </Section>
+    {readable && !!result?.citations.length && <Section title="引用依据">
+      {result.citations.map(citation => <article className="revision-note" key={citation.id + ':' + citation.revision}>
+        <a href={routeFor(project.id, 'knowledge', citation.id)}>{citation.title}</a>
+        {citation.acceptedSource && <AcceptedEvidence source={citation.acceptedSource} project={project.id} />}
+      </article>)}
+    </Section>}
+  </div>;
+}
+
+// Keep the user's original decision separate from the polled ticket. A change
+// to the reviewer or acceptance state can leave the result revision intact.
+function reviewTarget(ticket: Ticket) {
+  return { revision: ticket.result?.revision, reviewStamp: ticket.reviewStamp, owner: ticket.acceptanceOwner,
+    kind: ticket.work.accepted ? 'continued' as const : 'rejected' as const };
+}
+
+function changedReview(ticket: Ticket, target: ReturnType<typeof reviewTarget>) {
+  return !target.reviewStamp || target.reviewStamp !== ticket.reviewStamp || target.revision !== ticket.result?.revision;
+}
+
 function Delivery(props: PageProps & { ticket: Ticket }) {
   const { ticket, project, workspace } = props;
   const { run, busy } = useActions();
-  const [action, setAction] = useState('');
+  const [form, showForm] = useState<{ action: string; target: ReturnType<typeof reviewTarget> }>();
+  const [recipient, selectRecipient] = useState('');
+  const action = form?.action;
+  function setAction(next: string) {
+    selectRecipient('');
+    showForm(next ? { action: next, target: reviewTarget(ticket) } : undefined);
+  }
+  const changed = !!form && changedReview(ticket, form.target);
+  const transferBlocked = changed || !ticket.acceptanceChoices.length;
+  const recipientChanged = !!recipient && !ticket.acceptanceChoices.includes(recipient);
   const result = ticket.result;
   const delivery = ticket.work.delivery;
   const accepted = ticket.work.accepted;
@@ -620,27 +745,7 @@ function Delivery(props: PageProps & { ticket: Ticket }) {
   const gate = ticket.deploymentGate;
   return <div className="detail-stack">
     {ticket.stages && <StageChecks project={project.id} ticket={ticket.id} report={ticket.stages} />}
-    <Section title="当前成果" action={<Version version={ticket.work.version} />}>
-      {ticket.materialHidden ? <div className="info-callout"><LockKeyhole size={16} />
-        <span>{ticket.requests.some(r => r.state === 'revoked') ? '资料授权已收回。' : '此成果当前受限。'}{accepted ? '验收记录仍可查阅。' : ''}</span></div>
-        : result ? <><Markdown text={result.text} /><div className="inline-meta">成果修订 <code>{short(result.revision, 12)}</code>
-          <span>已装配 {result.sources.length} 份资料</span><span>成果引用 {result.cited?.length ?? 0} 条记忆</span></div></>
-        : <p className="muted-text">尚未提交本版成果。</p>}
-      {accepted && <div className="acceptance-line"><CircleCheck size={17} /><span>{accepted.actor} 已验收 · {date(accepted.at, true)}</span>
-        {accepted.commit && <code>{short(accepted.commit, 12)}</code>}</div>}
-      {result && !ticket.materialHidden && <TicketFeedback ticket={ticket} revision={result.revision} actor={workspace.actor} />}
-      <ApprovalPanel ticket={ticket} />
-      {accepted && ticket.work.topic && <a className="text-button self-start" href={routeFor(project.id, 'chat', ticket.work.topic)}>
-        <MessageSquare size={15} />回到发起对话<ArrowRight size={15} /></a>}
-      {ticket.candidate && <a className="text-button" href={routeFor(project.id, 'knowledge', ticket.candidate, ticket.candidateTab)}>
-        {ticket.candidateTab === 'review' ? '查看知识候选' : '查看关联知识'} <ArrowRight size={15} /></a>}
-    </Section>
-    {!!result?.citations.length && <Section title="引用依据">
-      {result.citations.map(citation => <article className="revision-note" key={citation.id + ':' + citation.revision}>
-        <strong>{citation.title}</strong>
-        {citation.acceptedSource && <AcceptedEvidence source={citation.acceptedSource} project={project.id} />}
-      </article>)}
-    </Section>}
+    <CurrentOutcome {...props} />
     {ticket.work.development && <DeliveryChanges ticket={ticket} />}
     {(scope || delivery || ticket.mayLinkDelivery || ticket.githubIssues.length > 0 || ticket.work.branches?.length) && <div className="decision-focus" data-decision-focus="delivery-evidence" tabIndex={-1}><Section title="GitHub 交付"
       action={ticket.mayLinkDelivery ? <Button variant="outline" size="sm" onClick={() => setAction('pull')}><GitPullRequest />{delivery ? '更新 PR 关联' : '关联 PR'}</Button> : undefined}>
@@ -732,15 +837,23 @@ function Delivery(props: PageProps & { ticket: Ticket }) {
     <VersionDecision {...props} onRevise={() => setAction('revision')} />
     {result && ticket.acceptanceChoices.length > 0 && <Button size="sm" variant="outline" className="self-start"
       onClick={() => setAction('acceptance-owner')}>交接本版验收</Button>}
-    {result && action === 'acceptance-owner' && <Modal title="交接本版验收" close={() => setAction('')}>
+    {form && action === 'acceptance-owner' && <Modal title="交接本版验收" close={() => setAction('')}>
       <form className="form" onSubmit={async event => {
-        event.preventDefault(); const form = new FormData(event.currentTarget);
-        if (await run(() => api('ticket/' + ticket.id + '/acceptance-owner', { member: form.get('member'), reason: form.get('reason'),
-          previous: ticket.acceptanceOwner, revision: result.revision }), '本版验收已交接')) setAction('');
-      }}><Field label="新验收人"><select name="member" required><option value="">选择成员</option>{ticket.acceptanceChoices.map(person =>
+        event.preventDefault();
+        if (busy || transferBlocked || !recipient || recipientChanged) return;
+        const reason = new FormData(event.currentTarget).get('reason');
+        if (await run(() => api('ticket/' + ticket.id + '/acceptance-owner', { member: recipient, reason,
+          previous: form.target.owner, revision: form.target.revision, reviewStamp: form.target.reviewStamp }), '本版验收已交接')) setAction('');
+      }}>
+        {transferBlocked ? <p role="alert">验收安排已变化，未交接。请关闭后核对当前版本和验收人。</p>
+          : recipientChanged && <p role="alert">所选成员已不能验收本版，请重新选择。</p>}
+        <Field label="新验收人"><select name="member" required value={recipient} disabled={busy || transferBlocked}
+          onChange={e => selectRecipient(e.target.value)}>
+          {recipientChanged && <option value={recipient} disabled>请重新选择</option>}
+          <option value="">选择成员</option>{ticket.acceptanceChoices.map(person =>
         <option key={person} value={person}>{project.members.find(m => m.name === person)?.displayName ?? person}</option>)}</select></Field>
         <Field label="交接原因"><TextArea name="reason" rows={3} required maxLength={3500} /></Field>
-        <div className="form-actions"><Button disabled={busy} type="submit">确认交接</Button></div>
+        <div className="form-actions"><Button disabled={busy || transferBlocked || !recipient || recipientChanged} type="submit">确认交接</Button></div>
       </form></Modal>}
     {ticket.actions.retryUnpublished && result && <Button size="sm" variant="outline" className="self-start" onClick={() => setAction('retry-unpublished')}>
       修正未推送的代码成果</Button>}
@@ -760,17 +873,19 @@ function Delivery(props: PageProps & { ticket: Ticket }) {
       }}><Field label="GitHub 链接"><Input name="url" type="url" required placeholder="https://github.com/…" /></Field>
         <div className="form-actions"><Button type="submit" disabled={busy}>关联</Button></div></form>
     </Modal>}
-    {action === 'revision' && result && <Revise ticket={ticket} project={project} consultation={props.route.consultation} close={() => setAction('')} />}
-    {action === 'retry-unpublished' && result && <Modal title="修正未推送的代码成果" close={() => setAction('')}>
+    {action === 'revision' && <Revise ticket={ticket} project={project} consultation={props.route.consultation} close={() => setAction('')} />}
+    {form && action === 'retry-unpublished' && <Modal title="修正未推送的代码成果" close={() => setAction('')}>
       <form className="form" onSubmit={async event => {
         event.preventDefault();
+        if (busy || changed || !ticket.actions.retryUnpublished) return;
         const reason = new FormData(event.currentTarget).get('reason');
-        if (await run(() => api('ticket/' + ticket.id + '/retry-local-code', { revision: result.revision, reason }), '已接续原工单')) {
+        if (await run(() => api('ticket/' + ticket.id + '/retry-local-code', { revision: form.target.revision, reason }), '已接续原工单')) {
           setAction(''); go(project.id, 'work', ticket.id, 'activity');
         }
-      }}><p>将重新核对原 PR 和 Git 基线，保留本版撤回记录，并在原工单接续。</p>
+      }}>{changed || !ticket.actions.retryUnpublished ? <p role="alert">交付状态已变化，未启动修正。请关闭后查看最新成果。</p>
+        : <p>将重新核对原 PR 和 Git 基线，保留本版撤回记录，并在原工单接续。</p>}
         <Field label="修正原因"><TextArea name="reason" rows={3} required maxLength={3500} /></Field>
-        <div className="form-actions"><Button disabled={busy} type="submit">确认接续</Button></div>
+        <div className="form-actions"><Button disabled={busy || changed || !ticket.actions.retryUnpublished} type="submit">确认接续</Button></div>
       </form>
     </Modal>}
   </div>;
@@ -784,10 +899,10 @@ function VersionDecision({ ticket, workspace, route, onRevise }: PageProps & { t
   const gate = ticket.deploymentGate;
   const [acceptDraft, saveDraft] = useStored('accept:' + ticket.id + ':' + result?.revision, { body: '', conditions: '' });
   return <>
-    {result && !accepted && (ticket.actions.accept || ticket.actions.revise || ticket.work.requester === workspace.actor) && <div className="decision-focus" data-decision-focus="acceptance" tabIndex={-1}><Section title="本版验收">
+    {result && readyToRead(ticket) && !accepted && (ticket.actions.accept || ticket.actions.revise || ticket.work.requester === workspace.actor) && <div><Section title="本版验收">
       {ticket.actions.accept ? <form className="form" onSubmit={async e => {
         e.preventDefault();
-        await run(() => api('ticket/' + ticket.id + '/accept', { revision: result.revision, commit: delivery?.headSha,
+        await run(() => api('ticket/' + ticket.id + '/accept', { receiptId: uid(), revision: result.revision, commit: delivery?.headSha,
           deployment: gate?.selection,
           body: acceptDraft.body.trim(), conditions: acceptDraft.conditions.trim() }), '已验收此版本');
       }}>
@@ -801,7 +916,8 @@ function VersionDecision({ ticket, workspace, route, onRevise }: PageProps & { t
         <div className="actions"><Button type="submit" disabled={busy}><Check />验收第 {result.version ?? 1} 版</Button>
           {ticket.actions.revise && <Button type="button" variant="outline" onClick={onRevise}>打回修改</Button>}</div>
       </form> : <div className="actions"><span className="muted-text">{ticket.deliveryStatus?.state === 'ready' || !ticket.deliveryStatus
-        ? '等待本版需求验收条件通过。' : ticket.deliveryStatus.detail}</span>
+        ? '等待本版需求验收条件通过。' : ticket.work.development && !delivery && route.tab === 'verification'
+          ? '交付证据待更新，暂不能验收。' : ticket.deliveryStatus.detail}</span>
         {ticket.actions.revise && <Button variant="outline" size="sm" onClick={onRevise}>打回修改</Button>}</div>}
     </Section></div>}
     {accepted && ticket.actions.revise && <Button variant="outline" className="self-start" onClick={onRevise}>
@@ -809,18 +925,63 @@ function VersionDecision({ ticket, workspace, route, onRevise }: PageProps & { t
   </>;
 }
 
+function VersionPicker({ ticket, revision, href }: { ticket: Ticket; revision?: string; href: (id?: string) => string }) {
+  const older = ticket.versions.filter(row => row.revision !== ticket.result?.revision).slice().reverse();
+  const selected = revision && revision !== ticket.result?.revision ? revision : '';
+  if (!older.length && !selected) return null;
+  // Short histories are a direct, keyboard-operable comparison. Keep longer histories compact.
+  if (older.length <= 2 && (!selected || older.some(row => row.revision === selected))) {
+    const choices = [{ revision: '', title: '当前 · 第 ' + (ticket.work.version ?? 1) + ' 版' },
+      ...older.map(row => ({ revision: row.revision, title: '第 ' + row.version + ' 版' +
+        (older.some(other => other.version === row.version && other.revision !== row.revision) ? ' · ' + short(row.revision, 6) : '') }))];
+    return <div className="verification-version" role="radiogroup" aria-label="测试版本">
+      {choices.map(choice => <label className="version-choice" key={choice.revision}>
+        <input className="assistive-label" type="radio" name={'version-' + ticket.id} checked={selected === choice.revision}
+          onChange={() => { window.location.hash = href(choice.revision || undefined); }} />
+        {choice.title}
+      </label>)}
+    </div>;
+  }
+  return <label className="verification-version">
+    <span>测试版本</span>
+    <select aria-label="测试版本" value={selected} onChange={event => { window.location.hash = href(event.target.value || undefined); }}>
+      <option value="">当前 · 第 {ticket.work.version ?? 1} 版</option>
+      {selected && !older.some(row => row.revision === selected) && <option disabled value={selected}>指定版本不可用</option>}
+      {older.map(row => <option value={row.revision} key={row.revision}>
+        第 {row.version} 版 · {short(row.revision, 8)}{row.reviews.some(review => review.kind === 'accepted') ? ' · 已验收' : ''}
+      </option>)}
+    </select>
+  </label>;
+}
+
 function TicketVerification(props: PageProps & {
   ticket: Ticket; revision?: string; deliveryHref: string; selectVersion: (revision?: string) => void;
 }) {
   const { ticket, revision, project, route, deliveryHref, selectVersion } = props;
-  const [reason, rework] = useState<string>();
+  const [change, rework] = useState<{ reason: string; failedCase?: Ticket['failedCases'][number] }>();
   const current = !revision || revision === ticket.result?.revision;
-  return <div className="detail-stack decision-focus" data-decision-focus="acceptance" tabIndex={-1}>
-    <WorkVerification ticket={ticket} caseFocus={route.verificationCase} revision={revision} deliveryHref={deliveryHref} selectVersion={selectVersion}
-      onRework={current && ticket.actions.revise ? rework : undefined} />
-    {current && <VersionDecision {...props} onRevise={() => rework('')} />}
-    {current && reason !== undefined && ticket.actions.revise && <Revise ticket={ticket} project={project}
-      consultation={route.consultation} initialReason={reason} close={() => rework(undefined)} />}
+  const delivery = ticket.work.delivery;
+  const prior = !current && ticket.versions.find(row => row.revision === revision);
+  return <div className="detail-stack">
+    {!current && (prior ? <Section title={'第 ' + prior.version + ' 版成果'} action={<a href={deliveryHref}>查看本版交付</a>}>
+      <VersionBody version={prior} project={project.id} ticket={ticket.id} reviewing />
+    </Section> : <Empty title="指定版本不存在或已不可见" />)}
+    {current && <CurrentOutcome {...props} review />}
+    {current && ticket.stages && <StageChecks project={project.id} ticket={ticket.id} report={ticket.stages} />}
+    {current && ticket.work.development && <Section title="本版交付证据" action={<a href={deliveryHref}>查看交付详情</a>}>
+      {delivery && readyToRead(ticket) && ticket.result ? <>
+        <div className="delivery-summary"><Ext href={delivery.url}>PR #{delivery.pr}</Ext>
+          <code title={delivery.headSha}>{short(delivery.headSha, 12)}</code>
+          <Pill tone={ticket.currentEvidence && delivery.ci === 'passed' ? 'green' : 'amber'}>
+            {!ticket.currentEvidence ? '需复核提交' : delivery.ci === 'passed' ? 'CI 通过' : delivery.ci === 'failed' ? 'CI 未通过' : '等待 CI'}</Pill></div>
+        {ticket.deliveryVerification && <DeliveryVerification ticket={ticket.id} revision={ticket.result.revision} verification={ticket.deliveryVerification} />}
+      </> : <p>{ticket.deliveryStatus?.detail ?? '还没有可核对的本版提交。'}</p>}
+    </Section>}
+    {(current ? hasVerification(ticket) : prior && prior.reviews.some(row => row.product)) && <WorkVerification ticket={ticket} caseFocus={route.verificationCase} revision={revision} deliveryHref={deliveryHref} selectVersion={selectVersion}
+      onRework={current && ticket.actions.revise ? rework : undefined} />}
+    {current && <VersionDecision {...props} onRevise={() => rework({ reason: '' })} />}
+    {current && change && <Revise ticket={ticket} project={project}
+      consultation={route.consultation} initialReason={change.reason} failedCase={change.failedCase} close={() => rework(undefined)} />}
   </div>;
 }
 
@@ -844,74 +1005,87 @@ function DeliveryVersion({ ticket, project, route, revision }: PageProps & { tic
   </div>;
 }
 
-function VersionBody({ version, project, ticket }: { version: Ticket['versions'][number]; project: string; ticket: string }) {
+function VersionBody({ version, project, ticket, reviewing }: { version: Ticket['versions'][number]; project: string; ticket: string; reviewing?: boolean }) {
   return <>
     {version.text !== undefined ? <Markdown text={version.text} /> : <p className="muted-text">此版本正文当前受限。</p>}
     {version.reviews.map(review => <div key={review.kind + review.at}>
+      {review.approvals?.history.map(row => <div className="record-row" key={row.stage + ':' + row.actor}>
+        <strong>第 {row.stage + 1} 阶段已同意</strong><span>{row.actor}</span>
+        <time>{date(row.at)}</time>{row.note && <span>{row.note}</span>}
+      </div>)}
       <div className="record-row">
         <strong>{({ accepted: '验收', rejected: '打回', continued: '开启下一版', withdrawn: '交付前撤回', rechecked: '重新核对' })[review.kind]}</strong><span>{review.actor}</span>
         <time>{date(review.at)}</time>{review.reason && <span>{review.reason}</span>}
       </div>
     </div>)}
-    {version.reviews.some(review => review.product) && <a className="text-button"
+    {!reviewing && version.reviews.some(review => review.product) && <a className="text-button"
       href={routeFor(project, 'work', ticket, 'verification') + '&revision=' + encodeURIComponent(version.revision)}>
       <ListChecks size={16} />查看本版测试 <ArrowRight size={14} /></a>}
     {version.acceptedSource && <AcceptedEvidence source={version.acceptedSource} project={project} linkVersion={false} />}
   </>;
 }
 
-function Revise({ ticket, project, consultation, initialReason, close }: { ticket: Ticket; project: PageProps['project'];
-  consultation?: PageProps['route']['consultation']; initialReason?: string; close: () => void }) {
+function Revise({ ticket, project, consultation, initialReason, failedCase, close }: { ticket: Ticket; project: PageProps['project'];
+  consultation?: PageProps['route']['consultation']; initialReason?: string; failedCase?: Ticket['failedCases'][number]; close: () => void }) {
+  const [target] = useState(() => reviewTarget(ticket));
+  const blocked = changedReview(ticket, target) || !ticket.actions.revise;
   const catalog = useData<Knowledge[]>('knowledge/' + project.id);
   const [selected, select] = useState<string[] | undefined>();
   const [productCases, setProductCases] = useState<{ title: string; expectation: string }[]>();
   const { busy, run } = useActions();
-  return <Modal title={ticket.work.accepted ? '开启原单下一版' : '打回修改'} close={close}>
+  return <Modal title={target.kind === 'continued' ? '开启原单下一版' : '打回修改'} close={close}>
     <form className="form" onSubmit={async e => {
       e.preventDefault();
+      if (busy || blocked) return;
       const reason = String(new FormData(e.currentTarget).get('reason') ?? '').trim();
-      if (await run(() => api('ticket/' + ticket.id + '/revise', { revision: ticket.result?.revision, reason,
-        kind: ticket.work.accepted ? 'continued' : 'rejected', ...(selected ? { material: selected } : {}), consultation, productCases }),
+      if (await run(() => api('ticket/' + ticket.id + '/revise', { revision: target.revision, reviewStamp: target.reviewStamp, reason, failedCase,
+        kind: target.kind, ...(selected ? { material: selected } : {}), consultation, productCases }),
       ticket.work.development ? '已开启下一版，等待研发接单' : '已开启下一版')) close();
     }}>
+      {blocked && <p role="alert">{ticket.work.accepted && target.kind === 'rejected'
+        ? '这版已经验收，不能再打回。未启动新一轮。'
+        : '交付版本或验收安排已变化，未启动新一轮。'} 修改要求仍在下方，请关闭后核对工单。</p>}
       <Field label="修改要求"><TextArea aria-label="修改要求" name="reason" rows={4} defaultValue={initialReason} required maxLength={3500} /></Field>
-      <details className="form-disclosure"><summary>本版资料</summary>
+      {!blocked && <details className="form-disclosure"><summary>本版资料</summary>
         <p className="muted-text">沿用原单引用的现行版本，可另行选择。</p>
         <MaterialPicker entries={catalog.data ?? []} values={selected ?? ticket.work.material} onChange={select} />
-      </details>
-      <details className="form-disclosure"><summary>本版人工核对项</summary>
+      </details>}
+      {!blocked && <details className="form-disclosure"><summary>本版人工核对项</summary>
         <CaseEditor value={productCases ?? ticket.productCases.map(({ title, expectation }) => ({ title, expectation }))} onChange={setProductCases} />
-      </details>
-      <div className="form-actions"><Button type="submit" disabled={busy}>{ticket.work.development ? '确认范围并请研发接单' : '提交下一版'}</Button></div>
+      </details>}
+      <div className="form-actions"><Button type="submit" disabled={busy || blocked}>{ticket.work.development ? '确认范围并请研发接单' : '提交下一版'}</Button></div>
     </form>
   </Modal>;
 }
 
 function ObservationPane({ ticket, project, workspace }: PageProps & { ticket: Ticket }) {
-  const [open, setOpen] = useState(false);
+  const [revision, observe] = useState<string>();
+  const changed = revision !== ticket.work.accepted?.revision || revision !== ticket.result?.revision;
   const { busy, run } = useActions();
   const measure = ticket.work.measure!;
   return <Section title="业务观测" action={ticket.result && ticket.work.accepted && ticket.work.requester === workspace.actor
-    ? <Button size="sm" variant="outline" onClick={() => setOpen(true)}>记录实际结果</Button> : undefined}>
+    ? <Button size="sm" variant="outline" onClick={() => observe(ticket.work.accepted?.revision)}>记录实际结果</Button> : undefined}>
     <p>{measure.metric}（{measure.unit}）{measure.baseline !== undefined && ' · 基线 ' + measure.baseline}{measure.target !== undefined && ' · 目标 ' + measure.target}</p>
     {ticket.observations.map(record => <article className="revision-note" key={record.id}>
       <div className="message-meta"><strong>{record.actual} {measure.unit}</strong><time>{date(record.at)}</time></div>
       <p>{record.evidence}</p>
       {record.candidate && <a className="text-button" href={routeFor(project.id, 'knowledge', record.candidate, 'review')}>查看经验 <ArrowRight size={14} /></a>}
     </article>)}
-    {open && <Modal title="记录实际结果" close={() => setOpen(false)}><form className="form" onSubmit={async e => {
+    {revision && <Modal title="记录实际结果" close={() => observe(undefined)}><form className="form" onSubmit={async e => {
       e.preventDefault();
+      if (changed || busy) return;
       const form = new FormData(e.currentTarget);
       if (await run(() => api('ticket/' + ticket.id + '/observation', {
-        revision: ticket.work.accepted?.revision, nonce: uid(), actual: Number(form.get('actual')), evidence: form.get('evidence'),
+        revision, nonce: uid(), actual: Number(form.get('actual')), evidence: form.get('evidence'),
         ...(String(form.get('body') ?? '').trim() ? { lesson: { body: form.get('body'), conditions: form.get('conditions') } } : {}),
-      }), '观测已保存')) setOpen(false);
+      }), '观测已保存')) observe(undefined);
     }}>
+      {changed && <p role="alert">验收版本已变化，记录未保存。请关闭后核对版本。</p>}
       <Field label={'实际值（' + measure.unit + '）'}><Input name="actual" type="number" step="any" required /></Field>
       <Field label="观测依据"><TextArea name="evidence" rows={3} maxLength={3500} required /></Field>
       <details className="form-disclosure"><summary>可复用经验（选填）</summary><Field label="经验"><TextArea name="body" rows={3} maxLength={3500} /></Field>
         <Field label="适用条件"><Input name="conditions" maxLength={600} /></Field></details>
-      <div className="form-actions"><Button type="submit" disabled={busy}>保存</Button></div>
+      <div className="form-actions"><Button type="submit" disabled={busy || changed}>保存</Button></div>
     </form></Modal>}
   </Section>;
 }
@@ -931,11 +1105,9 @@ function ContextPanel({ ticket, project, workspace }: PageProps & { ticket: Tick
         {ref.revision && <code>{ref.revision}</code>}</div>)}
       {!ticket.requests.length && !ticket.work.resources?.length && <p className="muted-text">{ticket.work.material.length ? '引用资料已记录在执行快照中。' : '没有单独的资料授权。'}</p>}
       {ticket.requests.map(request => <article className="grant decision-focus" key={request.id} data-decision-focus={'access-' + request.id} tabIndex={-1}>
-        <div><strong>{request.title}</strong><p>{request.readerOwner || '原执行者'} · {request.purpose === 'review' ? '仅查阅本版成果' : '仅本工单执行'} · 版本 {short(request.revision)}</p></div>
-        <KnowledgeGrantStatus {...request} />
+        <GrantScope request={request} />
         <div className="actions">
-          {request.canGrant && <Button size="sm" disabled={busy}
-            onClick={() => void run(() => api('ticket/' + ticket.id + '/access/' + request.id, { state: 'granted', hours: request.hours }), '已授权本工单')}>授权 {request.hours} 小时</Button>}
+          <GrantButton ticket={ticket.id} request={request} />
           {request.canRevoke && <Button size="sm" variant="outline" onClick={() => setAccess({ request, action: 'revoke' })}>撤权</Button>}
           {!ticket.work.accepted && ticket.work.requester === workspace.actor && ['revoked','expired'].includes(request.state)
             && ticket.work.material.includes(request.entry) && !ticket.requests.some(r => r.entry === request.entry && r.generation > request.generation)

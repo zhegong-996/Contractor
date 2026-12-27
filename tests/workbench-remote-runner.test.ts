@@ -175,6 +175,7 @@ test('远端重领沿用本轮租约，换端只在匹配的停机回执后派�
   assert.ok(offline?.lastSeen && !offline.connected);
   const ready = await work.dispatchReadiness('product', 'store', { device: remote.id, agent: 'claude' });
   assert.equal(ready.state, 'waiting-device');
+  assert.equal(ready.issues.find(item => item.kind === 'offline')?.owner, 'engineering');
   const started = work.start('product', { project: 'store', title: '门店推荐理由', request: '核对穿着场景', agent: 'auto',
     device: remote.id, nonce: randomUUID(), material: [], priority: 'normal' });
   const id = await wait(() => work.resolveStart('product', started.trigger) ?? undefined, '平台按规则建立工单');

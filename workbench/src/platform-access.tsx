@@ -171,9 +171,13 @@ function MemberDrawer({ selection, account, data, actor, change, close }: {
 function InviteEditor({ data, existing, close }: { data: PlatformMembers; existing: string; close: () => void }) {
   const { run } = useActions();
   const [role, choose] = useState<Role>('viewer');
+  const [project, selectProject] = useState('');
+  const [topic, selectTopic] = useState('');
+  const [access, selectAccess] = useState('reader');
+  const selected = data.projects.find(row => row.id === project);
   const [result, setResult] = useState<{ url: string; name: string }>();
   return <SettingsDrawer title={existing ? '重置密码 · ' + existing : '邀请成员'} close={close}
-    submit={result ? undefined : { form: 'invite-member', label: '生成一次性链接' }}>
+    submit={result ? undefined : { form: 'invite-member', label: '生成一次性链接', disabled: !!project && !selected }}>
     {result ? <div className="form">
       <p>仅交给账号 <strong>{result.name}</strong> 的持有人。链接 15 分钟内有效，使用一次、重新生成或服务重启后失效。</p>
       <Input aria-label="一次性链接" readOnly value={result.url} onFocus={event => event.target.select()} />
@@ -182,14 +186,35 @@ function InviteEditor({ data, existing, close }: { data: PlatformMembers; existi
       event.preventDefault();
       const name = existing || String(new FormData(event.currentTarget).get('username')).trim();
       await run(async () => {
-        const item = await api<{ token: string }>('admin/members', existing ? { username: name } : { username: name, role });
+        const item = await api<{ token: string }>('admin/members', existing ? { username: name } : { username: name, role,
+          target: selected && { project: selected.id, role: role === 'viewer' ? 'reader' : access, topic: topic || undefined } });
         setResult({ url: location.origin + '/#/activate/' + item.token, name });
         return true;
       });
     }}>
       {existing ? <p>成员用链接设置新密码后，原有登录会话将退出，项目权限保持不变。</p> : <>
         <Field label="登录账号" hint="2–32 位字母、数字、下划线或连字符"><Input name="username" pattern="[A-Za-z0-9_\-]{2,32}" required /></Field>
-        <RoleChoice role={role} choose={choose} data={data} />
+        <RoleChoice role={role} choose={id => { choose(id); if (id === 'viewer') selectAccess('reader'); }} data={data} />
+        {data.projects.length ? <Field label="加入项目" hint={selected ? selected.direct
+          ? '激活后按以下范围进入，不包含子项目和受限资料。' : '激活后自动提交项目维护人确认。通过前看不到项目内容。'
+          : '仅开通平台账号，之后仍需项目维护人添加成员。'}>
+          <select value={project} onChange={e => { selectProject(e.target.value); selectAccess('reader'); selectTopic(''); }}>
+            <option value="">暂不加入项目</option>
+            {data.projects.map(row => <option key={row.id} value={row.id}>{row.title}{row.direct ? '' : ' · 需维护人确认'}</option>)}
+          </select>
+        </Field> : <p className="form-note">你没有可邀请的项目。激活后由项目维护人添加成员。</p>}
+        {selected && <>
+          <Field label="项目权限"><select disabled={role === 'viewer'} value={access} onChange={e => selectAccess(e.target.value)}>
+            <option value="reader">只读</option>
+            {role !== 'viewer' && <option value="collaborator">协作</option>}
+          </select></Field>
+          {!!selected.topics.length && <Field label="首次打开" hint="主题只决定首次打开的位置，权限按项目授予。">
+            <select value={topic} onChange={e => selectTopic(e.target.value)}>
+              <option value="">项目讨论</option>
+              {selected.topics.map(row => <option key={row.id} value={row.id}>{row.title}</option>)}
+            </select>
+          </Field>}
+        </>}
         <RolePreview role={role} data={data} />
       </>}
     </form>}

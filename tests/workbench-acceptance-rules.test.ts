@@ -18,4 +18,8 @@ test('验收知识按用例定位变化，时间、顺序与其他检查不影�
   assert.equal(result[1]?.update, undefined);
   assert.deepEqual(result[2]?.update, { revision: 'v2', version: 2 });
   assert.ok(acceptanceRules(baseline).every(row => !row.update));
+  const oneChange = acceptanceRules(baseline, { revision: 'v3', version: 3, cases: [
+    viewport(1, 280, '正文至少 248px'), viewport(2, 320), viewport(3, 360),
+  ] });
+  assert.deepEqual(oneChange.filter(row => row.update).map(row => row.title), ['280px']);
 });

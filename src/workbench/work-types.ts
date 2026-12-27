@@ -13,11 +13,13 @@ import type { ExecutionEvidence, ModelSelection } from './execution-evidence.ts'
 import type { ManualCase } from './product-verification.ts';
 
 export type ExecutionBlockKind = 'model-unavailable' | 'model-authorization' | 'quota' | 'source-changed' | 'execution-endpoint'
-  | 'worktree' | 'result-incomplete' | 'execution-failed' | 'execution-cancelled' | 'authority-changed';
+  | 'worktree' | 'result-incomplete' | 'delegation-rejected' | 'receipt-invalid'
+  | 'execution-failed' | 'execution-cancelled' | 'authority-changed';
 
 export type Work = {
   project: string;
   requester: string;
+  sourceMessage?: string;
   deliveryLead?: string;
   acceptanceAssignee?: { member: string; version: number; at: string };
   agent: string;
@@ -63,7 +65,7 @@ export type Work = {
   productCases?: ManualCase[];
   reusedAcceptance?: KnowledgeRef;
   deliveryPr?: DeliveryPull;
-  accepted?: { actor: string; revision: string; at: string; commit?: string };
+  accepted?: { actor: string; revision: string; at: string; commit?: string; receiptId?: string };
   octop?: ExpertAuthority;
 };
 export type MappedIdentity = GitHubIdentity & { member?: string };
@@ -103,6 +105,9 @@ export type Start = {
   goal?: string;
   measure?: Measure; reusedLesson?: string;
   recall?: boolean; personal?: boolean; device?: string;
+  sourceMessage?: string;
+  excludeMemory?: string[];
+  previewMemory?: KnowledgeRef[];
   productCases?: { title: string; expectation: string }[];
   reuseAcceptance?: boolean;
 };

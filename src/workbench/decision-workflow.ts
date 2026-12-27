@@ -10,7 +10,13 @@ export function openDecisionWorkflow(decisions: HumanDecisions, ports: {
 }) {
   function askHuman(project: Project, input: DecisionRequest, recipient = ports.owner(project), previous?: string) {
     if (!recipient || !ports.mayStart(project, recipient)) return;
-    const decision = decisions.open({ ...input, project: project.id, member: recipient }, previous);
+    const target = { ...input, project: project.id, member: recipient };
+    if (input.kind === 'approval' || input.kind === 'acceptance') {
+      const prior = decisions.lastReview(target);
+      if (prior && !prior.closedAt) return { decision: prior };
+      previous = prior?.id ?? previous;
+    }
+    const decision = decisions.open(target, previous);
     return { decision };
   }
 
