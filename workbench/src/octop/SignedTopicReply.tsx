@@ -24,10 +24,7 @@ export function SignedTopicReply({ reply, origin }: { reply: Reply; origin: Page
     <Avatar value={speaker.name} kind="agent" /><div className="message">
       <div className="message-meta"><a href={routeFor(project, 'agents', speaker.id)}><strong>{speaker.name}</strong></a>
         <Pill tone={tone}>{status}</Pill>
-        {reply.device && <span>{reply.device}</span>}
         {reply.at && <time>{date(reply.at)}</time>}
-        <a href={work}>工单 {short(reply.ticket)}</a>
-        {run && <a href={run}>执行 #{reply.run}</a>}
       </div>
       {thinking && !reply.text && <p className="agent-typing" role="status" aria-label="正在处理">
         <span className="typing-dots"><i /><i /><i /></span>正在整理回答</p>}
@@ -41,6 +38,11 @@ export function SignedTopicReply({ reply, origin }: { reply: Reply; origin: Page
               + '&consultation=' + encodeURIComponent(reply.ticket + '.' + reply.revision), origin)}>按此咨询开启原单下一版</a>}
         </div>)}
       </details>}
+      <div className="reply-actions">
+        <a href={work} aria-label={'查看' + speaker.name + '的工单 ' + short(reply.ticket)}>查看工单</a>
+        {run && <a href={run} aria-label={'查看这次执行 · ' + speaker.name + ' #' + reply.run}>查看这次执行</a>}
+        {reply.device && <details className="minor-disclosure"><summary>执行设备</summary>{reply.device}</details>}
+      </div>
     </div>
   </article>;
 }

@@ -5,7 +5,7 @@ type UsagePoolKind = 'platform' | 'personal' | 'execution';
 export type BudgetKind = UsagePoolKind | 'agent';
 export type BudgetPeriod = 'day' | 'month';
 export type BudgetPool<K extends BudgetKind = BudgetKind> = { kind: K; subject: string };
-type Charge = { kind: UsagePoolKind; subject: string; run: number; attempt: number; project: string; owner: string; agent: string; ticket?: string; device?: string };
+type Charge = { kind: UsagePoolKind; subject: string; run: number; attempt: number; project: string; owner: string; requester?: string; agent: string; ticket?: string; device?: string };
 
 export function agentBudgetPool(project: string, agent: string): BudgetPool<'agent'> {
   return { kind: 'agent', subject: project + '/' + agent };
@@ -43,6 +43,9 @@ export class AgentBudgets {
         db.exec('COMMIT');
       } catch (error) { db.exec('ROLLBACK'); throw error; }
     }
+    if (!db.prepare('PRAGMA table_info(workbench_budget_charge)').all().some(column => column.name === 'requester'))
+      db.exec('ALTER TABLE workbench_budget_charge ADD COLUMN requester TEXT');
+    db.exec('CREATE INDEX IF NOT EXISTS workbench_budget_charge_requester ON workbench_budget_charge(requester,opened)');
     db.exec('CREATE INDEX IF NOT EXISTS workbench_budget_charge_agent ON workbench_budget_charge(project,agent,opened)');
   }
 
@@ -80,15 +83,15 @@ export class AgentBudgets {
 
   /** The caller uses the same transaction that records the execution snapshot. */
   reserve(charge: Charge): boolean {
-    const existing = this.db.prepare('SELECT kind,subject,project,owner,agent,ticket,device FROM workbench_budget_charge WHERE run=? AND attempt=?')
+    const existing = this.db.prepare('SELECT kind,subject,project,owner,agent,ticket,device,requester FROM workbench_budget_charge WHERE run=? AND attempt=?')
       .get(charge.run, charge.attempt);
     if (existing) return existing.kind === charge.kind && existing.subject === charge.subject && existing.project === charge.project
-      && existing.owner === charge.owner && existing.agent === charge.agent
+      && existing.requester === (charge.requester ?? null) && existing.owner === charge.owner && existing.agent === charge.agent
       && existing.ticket === (charge.ticket ?? null) && existing.device === (charge.device ?? null);
     if (this.view(charge).remaining === 0 || this.view(agentBudgetPool(charge.project, charge.agent)).remaining === 0) return false;
-    this.db.prepare(`INSERT INTO workbench_budget_charge(run,attempt,kind,subject,project,owner,agent,ticket,device,opened)
-      VALUES (?,?,?,?,?,?,?,?,?,?)`).run(charge.run, charge.attempt, charge.kind, charge.subject, charge.project,
-      charge.owner, charge.agent, charge.ticket ?? null, charge.device ?? null, this.now());
+    this.db.prepare(`INSERT INTO workbench_budget_charge(run,attempt,kind,subject,project,owner,agent,ticket,device,opened,requester)
+      VALUES (?,?,?,?,?,?,?,?,?,?,?)`).run(charge.run, charge.attempt, charge.kind, charge.subject, charge.project,
+      charge.owner, charge.agent, charge.ticket ?? null, charge.device ?? null, this.now(), charge.requester ?? null);
     return true;
   }
 

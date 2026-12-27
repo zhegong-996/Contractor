@@ -1,7 +1,7 @@
 import type { DatabaseSync } from 'node:sqlite';
 import { key } from '../../upstream/superagent/src/core/index.ts';
 
-export type HumanDecisionKind = 'channel' | 'discussion' | 'intake' | 'answer' | 'access' | 'acceptance' | 'blocked'
+export type HumanDecisionKind = 'membership' | 'channel' | 'intake' | 'answer' | 'access' | 'acceptance' | 'blocked'
   | 'development' | 'development-returned' | 'delivery' | 'budget' | 'feedback' | 'approval' | 'engineering-request' | 'engineering-return';
 export type HumanDecision = {
   id: string;
@@ -33,6 +33,16 @@ export class HumanDecisions {
 
   get(id: string): HumanDecision | undefined {
     const row = this.db.prepare('SELECT value FROM workbench_human_decision WHERE id=?').get(id);
+    return row && JSON.parse(String(row.value));
+  }
+
+  // A pending review can be withdrawn when its reviewer loses write access.
+  // Retain the old receipt so a restored assignment gets a different id.
+  lastReview(input: DecisionInput): HumanDecision | undefined {
+    const row = this.db.prepare(`SELECT value FROM workbench_human_decision
+      WHERE kind=? AND subject=? AND member=? AND project=?
+      ORDER BY closed_at IS NULL DESC, rowid DESC LIMIT 1`)
+      .get(input.kind, input.subject, input.member, input.project);
     return row && JSON.parse(String(row.value));
   }
 

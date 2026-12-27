@@ -1,3 +1,4 @@
+import { compareChecks, failedCaseNote } from './verification-comparison.ts';
 import { useEffect, useRef, useState } from 'react';
 import { ArrowUpRight, ClipboardCheck } from 'lucide-react';
 import { api, part, type Ticket } from './api.ts';
@@ -6,6 +7,8 @@ import { TextArea } from './components/input.tsx';
 import { date, Empty, Ext, Field, Modal, Pill, Section, short, useActions } from './ui.tsx';
 import { RecheckDelivery } from './work-evidence.tsx';
 
+type Failed = Ticket['failedCases'][number];
+type Rework = (request: { reason: string; failedCase: Failed }) => void;
 type Report = NonNullable<Ticket['productVerification']>;
 type Proof = NonNullable<Report['execution']>['history'][number];
 type Check = Report['cases'][number];
@@ -44,7 +47,7 @@ function plannedChecks(ticket: Ticket): Check[] {
 
 type VerificationProps = {
   ticket: Ticket; caseFocus?: string; revision?: string; deliveryHref: string;
-  selectVersion: (revision?: string) => void; onRework?: (reason: string) => void;
+  selectVersion: (revision?: string) => void; onRework?: Rework;
 };
 
 export function WorkVerification({ ticket, caseFocus, revision, deliveryHref, selectVersion, onRework }: VerificationProps) {
@@ -52,25 +55,21 @@ export function WorkVerification({ ticket, caseFocus, revision, deliveryHref, se
   const version = revision && !current ? ticket.versions.find(row => row.revision === revision) : undefined;
   const versionNumber = version?.version ?? ticket.work.version ?? 1;
   const accepted = version?.reviews.find(row => row.kind === 'accepted');
-  const report = current ? ticket.productVerification : accepted?.product ?? version?.reviews.findLast(row => row.product)?.product;
+  const stale = current && !ticket.work.accepted && !!ticket.work.development && !!ticket.work.delivery && !ticket.currentEvidence;
+  const report = current ? stale ? undefined : ticket.productVerification : accepted?.product ?? version?.reviews.findLast(row => row.product)?.product;
   const hidden = current ? ticket.materialHidden : version?.text === undefined;
-  const checks = hidden ? [] : report?.cases ?? (current && !ticket.result ? plannedChecks(ticket) : []);
-  const mayRecord = current && !hidden && ticket.productVerification?.mayRecord ? ticket.result?.revision : undefined;
+  const checks = hidden ? [] : report?.cases ?? (current && (!ticket.result || stale) ? plannedChecks(ticket) : []);
+  const mayRecord = current && !stale && !hidden && ticket.productVerification?.mayRecord ? ticket.result?.revision : undefined;
   const deliveredVersion = current ? ticket.versions.find(row => row.revision === ticket.result?.revision) : version;
   const delivery = deliveredVersion?.acceptedSource?.delivery;
   const pull = report?.head && (delivery?.commit === report.head ? delivery
     : current && ticket.work.delivery?.headSha === report.head ? ticket.work.delivery : undefined);
-  const older = ticket.versions.filter(row => row.revision !== ticket.result?.revision).slice().reverse();
+  const prior = !hidden && !stale && versionNumber > 1
+    ? ticket.versions.findLast(row => row.version === versionNumber - 1 && row.text !== undefined) : undefined;
+  const comparison = prior?.reviews.findLast(row => row.product)?.product;
   const acceptedBy = current ? ticket.work.accepted : accepted;
   return <div className="detail-stack verification-page">
-    <Section title="测试报告" action={older.length > 0 && <label className="verification-version">
-      <span>测试版本</span><select aria-label="测试版本" value={current ? '' : revision} onChange={event => selectVersion(event.target.value || undefined)}>
-        <option value="">当前 · 第 {ticket.work.version ?? 1} 版</option>
-        {older.map(row => <option value={row.revision} key={row.revision}>
-          第 {row.version} 版 · {short(row.revision, 8)}{row.reviews.some(review => review.kind === 'accepted') ? ' · 已验收' : ''}
-        </option>)}
-      </select>
-    </label>}>
+    <Section title="测试报告">
       <div className="verification-context">
         <span>第 {versionNumber} 版</span>
         {acceptedBy && <><Pill tone="green">已验收</Pill><span>{acceptedBy.actor} · {date(acceptedBy.at, true)}</span></>}
@@ -81,7 +80,13 @@ export function WorkVerification({ ticket, caseFocus, revision, deliveryHref, se
         {current && !hidden && ticket.result && report?.execution && ticket.deliveryVerification?.mayRecheck &&
           <RecheckDelivery ticket={ticket.id} revision={ticket.result.revision} head={ticket.deliveryVerification.head} />}
       </div>
-      {checks.length ? <CheckList caseFocus={caseFocus} key={revision ?? ticket.result?.revision ?? 'plan'} ticket={ticket.id} checks={checks}
+      {stale && !hidden && <p role="status" className="verification-notice">提交已变化，旧检查不能作为本版依据。请研发重新关联本次交付。</p>}
+      {comparison && prior && <div className="compare-intro">
+        <strong>对照第 {prior.version} 版</strong>
+        <Button size="sm" type="button" variant="ghost" onClick={() => selectVersion(prior.revision)}>查看上版证据</Button>
+        {!report && <small>本版暂无报告，上一版的结果不会自动沿用。</small>}
+      </div>}
+      {checks.length ? <CheckList previous={comparison?.cases} failures={current ? ticket.failedCases : []} caseFocus={caseFocus} key={revision ?? ticket.result?.revision ?? 'plan'} ticket={ticket.id} checks={checks}
         report={report} reportRevision={current ? ticket.result?.revision : version?.revision}
         recordRevision={mayRecord} onRework={current ? onRework : undefined} />
         : <Empty icon={<ClipboardCheck />} title={!current && !version ? '找不到指定版本'
@@ -91,11 +96,13 @@ export function WorkVerification({ ticket, caseFocus, revision, deliveryHref, se
   </div>;
 }
 
-function CheckList({ ticket, report, checks, caseFocus, reportRevision, recordRevision, onRework }: {
+function CheckList({ ticket, report, checks, caseFocus, reportRevision, recordRevision, onRework, previous, failures }: {
+  previous?: Check[]; failures: Failed[];
   ticket: string; report: Omit<Report, 'mayRecord'> | undefined; checks: Check[]; caseFocus?: string; reportRevision?: string; recordRevision?: string;
-  onRework?: (reason: string) => void;
+  onRework?: Rework;
 }) {
-  const [filter, setFilter] = useState<Filter>('all');
+  const comparison = previous && compareChecks(checks, previous);
+  const [filter, setFilter] = useState<Filter | 'changed'>('all');
   const [selected, setSelected] = useState(caseFocus);
   const focused = useRef<HTMLButtonElement>(null);
   useEffect(() => {
@@ -109,7 +116,8 @@ function CheckList({ ticket, report, checks, caseFocus, reportRevision, recordRe
   const { busy, run } = useActions();
   const counts = { all: checks.length, failed: 0, pending: 0, passed: 0 };
   for (const row of checks) counts[row.state]++;
-  const shown = checks.filter(row => filter === 'all' || row.state === filter);
+  const changed = new Map(comparison?.items.map(item => [item.key, item]));
+  const shown = checks.filter(row => filter === 'all' || row.state === filter || filter === 'changed' && changed.get(checkKey(row))?.changed);
   const check = shown.find(row => checkKey(row) === selected)
     ?? shown.find(row => row.state === 'failed') ?? shown.find(row => row.state === 'pending') ?? shown[0];
   const execution = report?.execution;
@@ -118,7 +126,10 @@ function CheckList({ ticket, report, checks, caseFocus, reportRevision, recordRe
     <div className="verification-toolbar" role="group" aria-label="测试状态筛选">
       {filters.map(([key, label]) => <Button key={key} variant={filter === key ? 'outline' : 'ghost'} size="sm" aria-pressed={filter === key}
         type="button" onClick={() => setFilter(key)}>{label} <span className="verification-count">{counts[key]}</span></Button>)}
+      {comparison && <Button type="button" size="sm" variant={filter === 'changed' ? 'outline' : 'ghost'} aria-pressed={filter === 'changed'}
+        onClick={() => setFilter(filter === 'changed' ? 'all' : 'changed')}>有变化 {comparison.changed}</Button>}
     </div>
+    {!!comparison?.removed.length && <p className="verification-notice">本版不再包含 · {comparison.removed.join('、')}</p>}
     {!report && <p className="verification-notice" role="status">等待本版交付。以下为已配置的检查项。</p>}
     {report && !report.ready && !counts.pending && !counts.failed && <p className="verification-notice" role="status">
       逐项检查已通过，仍需核对本版 GitHub 检查结论。</p>}
@@ -126,8 +137,8 @@ function CheckList({ ticket, report, checks, caseFocus, reportRevision, recordRe
       <div className="verification-list" role="group" aria-label="核对项">
         {shown.map(row => <button key={checkKey(row)} type="button" className="verification-item" ref={caseFocus === checkKey(row) ? focused : undefined}
           aria-pressed={checkKey(row) === checkKey(check)} onClick={() => setSelected(checkKey(row))}>
-          <span className="verification-item-title"><strong>{row.title}</strong><small>{kinds[row.kind]}</small></span>
-          <CheckState state={row.state} />
+          <span className="verification-item-title"><strong>{row.title}</strong><small>{kinds[row.kind]}{comparison && ' · ' + changed.get(checkKey(row))?.status}</small></span>
+          {!comparison && <CheckState state={row.state} />}
         </button>)}
       </div>
       <article className="verification-check" aria-label="检查详情">
@@ -156,9 +167,9 @@ function CheckList({ ticket, report, checks, caseFocus, reportRevision, recordRe
           {recordRevision && check.kind === 'manual' && <Button type="button" size="sm" variant="outline"
             onClick={() => edit({ row: check, revision: recordRevision, head: report?.head })}>
             {check.result ? '更新人工核对' : '记录人工核对'}</Button>}
-          {onRework && check.state === 'failed' && <Button type="button" size="sm" variant="outline" onClick={() => onRework(
-            `${check.title}未通过。\n通过条件：${check.expectation}\n实际结果：${check.kind === 'browser' ? check.detail : check.result?.note}`
-          )}>按此项打回</Button>}
+          {onRework && check.state === 'failed' && failures.filter(item => item.id === check.id && item.kind === check.kind).map(item =>
+            <Button type="button" key={item.evidence} size="sm" variant="outline"
+              onClick={() => onRework({ reason: failedCaseNote(check), failedCase: item })}>按此项打回</Button>)}
         </div>}
       </article>
     </div> : <Empty title="没有该状态的检查项" />}

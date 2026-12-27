@@ -1,9 +1,12 @@
 import { useId, useState } from 'react';
+import { deviceLabel, deviceStatus, executionTargetState } from './device-choice.ts';
 import { ArrowUpRight, Copy, Laptop, Route, Server } from 'lucide-react';
 import { api, useData, type Agent, type DeviceRoute, type DeviceRow, type Overview } from './api.ts';
 import { routeFor } from './navigation.ts';
 import { Button } from './components/button.tsx';
 import { date, Failure, Field, Loading, Modal, Pill, useActions } from './ui.tsx';
+
+export { eligibleExecutionDevices, executionTargetState } from './device-choice.ts';
 
 export function useExecutionTargets(project?: string) {
   const base = project ? 'project/' + project : '';
@@ -12,36 +15,10 @@ export function useExecutionTargets(project?: string) {
   return { devices, routes };
 }
 
-export function eligibleExecutionDevices(devices: DeviceRow[] | undefined, agent?: Agent) {
-  return devices?.filter(device => agent && device.eligibleAgents.includes(agent.id) && device.active) ?? [];
-}
-
-const deviceStatus = (device: DeviceRow) => device.online ? '在线' : device.claimsPaused ? '暂不接单' : '离线等待';
-export const deviceLabelOf = (device: DeviceRow) => device.name + (device.online ? '' : ' · ' + deviceStatus(device));
-const deviceLabel = deviceLabelOf;
-
 type ExecutionTargetProps = {
   project: string; agent: Agent; targets: ReturnType<typeof useExecutionTargets>; value: string;
   onChange: (id: string) => void; connectUrl?: string; label?: string; hideManagement?: boolean;
 };
-
-export function executionTargetState(targets: ReturnType<typeof useExecutionTargets>, agent: Agent, value: string) {
-  const { devices, routes } = targets;
-  const choices = eligibleExecutionDevices(devices.data, agent);
-  const policy = routes.data?.find(route => route.agent === agent.id);
-  const actualDefault = choices.find(device => device.id === policy?.selected);
-  const available = choices.filter(device => device.readyAgents.includes(agent.id));
-  const candidates = available.length ? available : choices;
-  const implied = actualDefault ?? (!policy?.primary && agent.executionCapabilities.remote && candidates.length === 1
-    ? candidates[0] : undefined);
-  const ready = !!devices.data && !!routes.data && !devices.error && !routes.error;
-  const needsChoice = !!(ready && (policy?.primary || agent.executionCapabilities.remote) && !implied);
-  const selected = choices.find(device => device.id === value);
-  const summary = value ? selected ? deviceLabel(selected) : ready ? '所选设备不可用' : '正在核对设备'
-    : needsChoice ? '请选择设备' : implied ? '自动 · ' + deviceLabel(implied) : agent.executionCapabilities.remote
-      ? '按项目规则' : agent.executionCapabilities.available ? '工作台运行时' : '暂不可运行';
-  return { choices, policy, implied, ready, needsChoice, selected, summary };
-}
 
 export function ExecutionEnvironment(props: ExecutionTargetProps) {
   const state = executionTargetState(props.targets, props.agent, props.value);
@@ -74,9 +51,9 @@ export function RunnerConnectInstructions({ url, legacy = false }: { url: string
 
 export function LocalWorkerPair({ workspace, project, close }: { workspace: Overview; project?: string; close: () => void }) {
   const agents = workspace.agents.filter(agent => agent.owner === workspace.actor && agent.active && agent.executionCapabilities.local);
-  const projects = workspace.projects.filter(row => row.mayStart && agents.some(agent => agent.projects.includes(row.id)));
+  const projects = workspace.projects.filter(row => row.mayDispatch && agents.some(agent => agent.activeProjects.includes(row.id)));
   const [selected, setSelected] = useState(project ?? projects[0]?.id ?? '');
-  const options = agents.filter(agent => agent.projects.includes(selected));
+  const options = agents.filter(agent => agent.activeProjects.includes(selected));
   const [issued, setIssued] = useState<{ code: string; expires: number; port: number }>();
   const { run, busy } = useActions();
   return <Modal title="连接工作台主机" close={close}>
@@ -110,12 +87,12 @@ export function ExecutionTargetPicker({ project, agent, targets, value, onChange
   const competing = mode === 'switch';
   const preserve = mode === 'resume';
   const allowPlatform = mode !== 'start' && !!current && agent.executionCapabilities.local;
-  const defaultTitle = preserve ? current?.name ?? '工作台运行时' : '按项目规则';
+  const defaultTitle = preserve ? current?.name ?? '工作台主机' : '按项目规则';
   const defaultDetail = preserve ? '沿用当前执行端' : implied
     ? deviceLabel(implied) + (implied.id === policy?.fallback ? ' · 备用' : '')
     : policy?.primary ? '当前主备执行端不可用'
       : agent.executionCapabilities.remote ? '请选一台已登记的设备'
-        : agent.executionCapabilities.available ? '工作台运行时' : agent.executionCapabilities.reason ?? '执行环境暂不可用';
+        : agent.executionCapabilities.available ? '工作台主机' : agent.executionCapabilities.reason ?? '执行环境暂不可用';
   return <fieldset className="execution-targets">
     <legend className={mode === 'start' ? 'sr-only' : undefined}>{label ?? (competing ? '切换到' : '执行环境')}</legend>
     {devices.error || routes.error ? <Failure error={devices.error ?? routes.error} retry={() => { void devices.refetch(); void routes.refetch(); }} />
@@ -127,7 +104,7 @@ export function ExecutionTargetPicker({ project, agent, targets, value, onChange
         </label>}
         {allowPlatform && <label className="execution-target" data-selected={value === 'workbench'}>
           <input type="radio" name={group} value="workbench" checked={value === 'workbench'} onChange={() => onChange('workbench')} />
-          <Server size={17} aria-hidden="true" /><span><strong>工作台运行时</strong><small>在工作台主机的隔离环境中运行</small></span>
+          <Server size={17} aria-hidden="true" /><span><strong>工作台主机</strong><small>在工作台的隔离环境中运行</small></span>
         </label>}
         {choices.filter(device => !competing || device.id !== current?.id).map(device => <label className="execution-target" key={device.id} data-selected={device.id === value}>
           <input type="radio" name={group} value={device.id} checked={device.id === value} onChange={() => onChange(device.id)} />

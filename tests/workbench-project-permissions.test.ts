@@ -59,12 +59,6 @@ test('门店推荐理由 HTTP 权限、交接、项目撤权和账本范围在�
   const cli = path.join(state, 'agent.mjs');
   const bin = path.join(state, 'bin');
   await mkdir(bin);
-  await writeFile(path.join(bin, 'lark-cli'), `#!/usr/bin/env node
-    const args = process.argv.slice(2);
-    if (!args.includes('+get-user') || args[args.indexOf('--as') + 1] !== 'bot') process.exit(1);
-    const id = args[args.indexOf('--user-id') + 1];
-    if (!['ou_member','ou_external'].includes(id)) process.exit(1);
-    console.log(JSON.stringify({ok:true,identity:'bot',data:{user:{open_id:id,name:'门店测试成员',is_cross_tenant:id==='ou_external'}}}));`, { mode: 0o700 });
   await writeFile(cli, `import { readFileSync } from 'node:fs';
     const events = JSON.parse(readFileSync(process.env.AGENT_AUTOLOOP_CONTEXT,'utf8')).events;
     if (events.find(e => e.type === 'task.request').detail.includes('等待停止')) {
@@ -78,7 +72,7 @@ test('门店推荐理由 HTTP 权限、交接、项目撤权和账本范围在�
       return {...base.read(stdout,code,stderr), usage:{input:70,output:30,cost:0.01}};
     }};`);
   await writeFile(path.join(state, 'workbench.json'), JSON.stringify({
-    port, crossChannel: {}, feishu: { profile: 'fixture', appId: 'cli_fixture', botId: 'ou_bot', separateIngress: true }, projects: [
+    port, projects: [
       { id: 'store', title: '门店推荐理由', members: ['product','engineer','retail'], maintainers: ['product'],
         topics: [{ id: 'reason', title: '推荐理由' }, { id: 'routing-fixture', title: '模型路由测试' }] },
       { id: 'child', parent: 'store', title: '独立小屏子项目', members: ['product','retail'], maintainers: ['product'] },
@@ -143,6 +137,31 @@ test('门店推荐理由 HTTP 权限、交接、项目撤权和账本范围在�
   }
 
   await launch();
+  // Being able to run in a different project must not turn this project's read-only owner into a dispatch choice.
+  const activeOn = async () => (await request<Overview>('product', 'overview', 200)).agents
+    .find(row => row.id === 'discuss')!.activeProjects.slice().sort();
+  await request('product', 'project/child/member', 200, { member: 'engineer', role: 'collaborator' });
+  await request('engineer', 'project/child/agent', 200, { agent: 'discuss' });
+  assert.deepEqual(await activeOn(), ['child', 'store']);
+  await request('product', 'project/child/member/role', 200, { member: 'engineer', role: 'reader' });
+  assert.deepEqual(await activeOn(), ['store']);
+  await request('product', 'project/child/member/role', 200, { member: 'engineer', role: 'collaborator' });
+  assert.deepEqual(await activeOn(), ['child', 'store']);
+  await request('product', 'project/child/member/remove', 200, { member: 'engineer' });
+  assert.deepEqual(await activeOn(), ['store']);
+  const rulesRoute = 'project/store/actions';
+  const restrictions = { revision: 0, restricted: ['dispatch', 'priority', 'publish', 'link'] };
+  await request('retail', rulesRoute, 403, restrictions);
+  await request('admin', rulesRoute, 404);
+  await request('product', rulesRoute, 400, { ...restrictions, restricted: ['grant-all'] });
+  await request('product', rulesRoute, 200, restrictions);
+  await request('product', rulesRoute, 409, { revision: 0, restricted: [] });
+  await request('retail', 'ticket', 403, { ...mandate('门店推荐理由'), agent: 'discuss' });
+  await request('product', rulesRoute, 200, { revision: 1, restricted: ['priority'] });
+  await request('retail', 'ticket', 403, { ...mandate('门店推荐理由'), agent: 'discuss', priority: 'urgent' });
+  await request('product', rulesRoute, 200, { revision: 2, restricted: [] });
+  await request('retail', 'project/store/source-events', 403);
+  await request('product', 'project/store/source-events', 200);
   type Service = Awaited<ReturnType<Collaboration['modelServices']>>[number];
   type Routing = ReturnType<Collaboration['projectRouting']>;
   const available = await request<Service[]>('admin', 'admin/model-services', 200);
@@ -195,64 +214,18 @@ test('门店推荐理由 HTTP 权限、交接、项目撤权和账本范围在�
     ['owner', true, true, true, true], ['admin', false, true, true, true],
     ['operator', false, false, false, true], ['viewer', false, false, false, false],
   ]);
-  assert.equal((await request<Overview>('owner', 'overview', 200)).canManageLogin, true);
-  assert.equal((await request<Overview>('admin', 'overview', 200)).canManageLogin, false);
-  await request('admin', 'admin/im-login', 403);
-  assert.doesNotMatch(JSON.stringify(platform), /passwordHash|feishuOpenId|"salt"/);
-  await request('admin', 'admin/members', 404, { username: 'other-owner', password, role: 'owner' });
+  assert.doesNotMatch(JSON.stringify(platform), /passwordHash|"salt"/);
+  await request('admin', 'admin/members', 403, { username: 'other-owner', role: 'owner' });
+  await request('reader', 'admin/members', 403, { username: 'other-reader', role: 'viewer' });
   await request('admin', 'admin/members/owner/sessions', 403, {});
   await request('owner', 'admin/members/admin/role', 200, { role: 'admin' });
   await request('admin', 'admin/members/product/status', 409, { enabled: false });
-  // Inject normalized private messages through the independent ingress inbox, without sending messages on Feishu.
-  const { openFeishuInbox } = await import('../src/workbench/feishu-inbox.ts');
-  const inbox = openFeishuInbox('cli_fixture');
-  const ingressOwner = randomUUID();
-  assert.ok(inbox.claim(ingressOwner, Date.now()));
-  t.after(() => inbox.close());
-  async function feishuMessage(content: string, sender: string, chatType: 'p2p' | 'group') {
-    const now = Date.now();
-    assert.ok(inbox.pulse(ingressOwner, now, { messages: {
-      state: 'connecting', attempt: 1, checkedAt: now, readyAt: undefined, disconnectedAt: undefined, busHealth: 'unknown', lostEvents: 0,
-    } }));
-    const message = { message_id: 'om_' + randomUUID(), content, chat_id: 'oc_fixture', chat_type: chatType,
-      sender_id: sender, sender_type: 'user', create_time: String(now) };
-    inbox.put(ingressOwner, 'message', message.chat_id, JSON.stringify(message), now);
-    await waitFor(async () => inbox.backlog(Date.now()).pending === 0 ? true : undefined);
-  }
-  await request('', 'account/activation/start', 410, { username: 'new-staff' });
-  // Preserve approvals already in progress when the old opening form is removed.
-  const { AccountActivation } = await import('../src/workbench/account-activation.ts');
-  const activationDb = new DatabaseSync(path.join(state, 'orchestrator.sqlite'));
-  const opening = new AccountActivation(activationDb).begin('new-staff');
-  activationDb.close();
-  const proof = { id: opening.id, token: opening.token };
-  const pendingActivations = () => request<{ pending: { id: string; username: string }[] }>('admin', 'admin/members', 200);
-  const stateOf = () => request<{ state: string }>('', 'account/activation/status', 200, proof);
-  const approve = 'admin/activation/' + opening.id;
-  await request('', 'account/activation/complete', 409, { ...proof, password });
-  await request('admin', approve, 409, { role: 'operator' });
-  await feishuMessage(opening.command, 'ou_member', 'group');
-  await feishuMessage(opening.command, 'ou_external', 'p2p');
-  assert.equal((await stateOf()).state, 'waiting');
-  assert.deepEqual((await pendingActivations()).pending, []);
-  await feishuMessage(opening.command, 'ou_member', 'p2p');
-  assert.equal((await stateOf()).state, 'verified');
-  assert.equal((await pendingActivations()).pending[0]?.username, 'new-staff');
-  assert.doesNotMatch(JSON.stringify(await pendingActivations()), /token|verifier|password|ou_member/);
-  await request('retail', approve, 403, { role: 'operator' });
-  await request('admin', approve, 403, { role: 'owner' });
-  await request('admin', approve, 200, { role: 'operator' });
-  await request('admin', approve, 409, { role: 'operator' });
-  assert.equal((await stateOf()).state, 'approved');
-  await login('new-staff', password, 401);
-  await request('', 'account/activation/complete', 409, { ...proof, token: '0'.repeat(64), password });
-  await stop();
-  await launch();
-  assert.deepEqual((await request<Service[]>('admin', 'admin/model-services', 200)).find(row => row.provider === 'openai')?.models, platformUpdate.models);
-  assert.deepEqual((await request<Routing>('product', routing, 200)).modelRoutes, routingUpdate.modelRoutes);
-  assert.equal((await stateOf()).state, 'approved', '重启保留已批准的本人开通');
-  await request('', 'account/activation/complete', 200, { ...proof, password });
-  await request('', 'account/activation/complete', 409, { ...proof, password });
+  const invite = { username: 'new-staff', role: 'operator' };
+  const old = await request<{token: string}>('admin', 'admin/members', 200, invite);
+  const opening = await request<{token: string}>('admin', 'admin/members', 200, invite);
+  await request('', 'account/activate', 403, { token: old.token, password });
+  await request('', 'account/activate', 200, { token: opening.token, password });
+  await request('', 'account/activate', 403, { token: opening.token, password });
   await login('new-staff');
   await request('new-staff', 'project/store/access', 404);
   await request('retail', 'project/store/access', 403);
@@ -284,22 +257,11 @@ test('门店推荐理由 HTTP 权限、交接、项目撤权和账本范围在�
   await request('new-staff', 'project/store/messages', 403, { text: '重新启用后仍只读', nonce: randomUUID() });
 
   const recovered = randomUUID();
-  try {
-    const challenge = await request<{ code: string; token: string; command: string }>('', 'account/recovery/start', 200, { username: 'new-staff' });
-    const complete = { code: challenge.code, token: challenge.token, password: recovered };
-    await feishuMessage(challenge.command, 'ou_other', 'p2p');
-    await request('', 'account/recovery/complete', 409, complete);
-    await feishuMessage(challenge.command, 'ou_member', 'group');
-    await request('', 'account/recovery/complete', 409, complete);
-    await feishuMessage(challenge.command, 'ou_member', 'p2p');
-    await request('', 'account/recovery/complete', 409, { ...complete, token: '0'.repeat(64) });
-    await request('', 'account/recovery/complete', 200, complete);
-    await request('', 'account/recovery/complete', 409, complete);
-    await request('new-staff', 'overview', 401);
-    await login('new-staff', recovered);
-  } finally {
-    inbox.release(ingressOwner);
-  }
+  const reset = await request<{token: string}>('admin', 'admin/members', 200, { username: 'new-staff' });
+  await request('', 'account/activate', 200, { token: reset.token, password: recovered });
+  await request('new-staff', 'overview', 401);
+  await login('new-staff', recovered);
+  await request('new-staff', 'project/store/messages', 200);
   const member = await request<Overview>('retail', 'overview', 200);
   assert.equal(member.canCreateRootProject, false);
   assert.equal(member.projects.find(p => p.id === 'store')?.mayStart, true);
@@ -307,7 +269,40 @@ test('门店推荐理由 HTTP 权限、交接、项目撤权和账本范围在�
   await request('retail', 'project', 403, create());
   await request('retail', 'project', 403, create('store'));
   await request('product', 'project', 200, create('store'));
-  await request('admin', 'project', 200, create());
+  const team = await request<{ id: string; topic: string }>('admin', 'project', 200,
+    { ...create(), firstTopic: '检查小屏' });
+  const target = { project: team.id, role: 'reader', topic: team.topic };
+  await request('admin', 'admin/members', 409, { username: 'new-staff', target });
+  await request('admin', 'admin/members', 404, { username: 'outside', role: 'operator', target: { ...target, project: 'store' } });
+  await request('admin', 'admin/members', 409, { username: 'readonly', role: 'viewer', target: { ...target, role: 'collaborator' } });
+  await request('admin', 'admin/members', 409, { username: 'outside', role: 'operator', target: { ...target, topic: 'other' } });
+  const direct = await request<{ token: string }>('admin', 'admin/members', 200, { username: 'fresh', role: 'operator', target });
+  assert.deepEqual(await request('', 'account/activate', 200, { token: direct.token, password }),
+    { username: 'fresh', project: team.id, topic: team.topic });
+  await login('fresh');
+  await request('fresh', 'project/' + team.id + '/messages', 200);
+  await request('fresh', 'project/' + team.id + '/messages', 403, { text: '只读不能发言', nonce: randomUUID() });
+  await request('admin', 'project/' + team.id + '/member', 200, { member: 'owner' });
+  const pendingInvite = async (username: string) => request<{ token: string }>('owner', 'admin/members', 200, { username, role: 'operator', target });
+  const applying = await pendingInvite('pending');
+  const expiredScope = await pendingInvite('stale');
+  assert.deepEqual(await request('', 'account/activate', 200, { token: applying.token, password }), { username: 'pending', pending: true });
+  await login('pending');
+  const pendingOverview = await request<Overview>('pending', 'overview', 200);
+  assert.equal(pendingOverview.joinStatus, 'waiting');
+  assert.equal(pendingOverview.projects.length, 0);
+  assert.equal(pendingOverview.joinTarget, undefined);
+  const application = (await request<Overview>('admin', 'overview', 200)).needsYou.find(item => item.kind === 'membership')!;
+  await request('owner', 'membership/' + application.subject, 409, { approve: true });
+  await request('admin', 'membership/' + application.subject, 200, { approve: true });
+  await request('admin', 'membership/' + application.subject, 409, { approve: false });
+  await request('pending', 'project/' + team.id + '/messages', 200);
+  assert.deepEqual((await request<Overview>('pending', 'overview', 200)).joinTarget, { project: team.id, topic: team.topic });
+  await request('admin', 'project/' + team.id + '/member/remove', 200, { member: 'pending' });
+  assert.equal((await request<Overview>('pending', 'overview', 200)).joinTarget, undefined);
+  await request('admin', 'project/' + team.id + '/member/remove', 200, { member: 'owner' });
+  await request('', 'account/activate', 404, { token: expiredScope.token, password });
+  assert.equal((await request<{ rows: {name: string}[] }>('admin', 'admin/members', 200)).rows.some(row => row.name === 'stale'), false);
   await request('admin', 'project/store/messages', 404);
   await request('owner', 'project/store/point-budgets', 404);
   await request('reader', 'ticket', 403, mandate('只读账号发起'));
@@ -377,9 +372,25 @@ test('门店推荐理由 HTTP 权限、交接、项目撤权和账本范围在�
   assert.deepEqual(await request('product', 'project/store/knowledge-access', 200), [], '维护人不能管理他人的资料');
   await request('product', 'ticket/' + shared.id + '/access/' + grant.id, 403, { state: 'granted' });
   await request('retail', 'ticket/' + shared.id + '/access/' + grant.id, 409, { state: 'granted', hours: 8 });
+  const grantStart = Date.now();
   await request('retail', 'ticket/' + shared.id + '/access/' + grant.id, 200, { state: 'granted', hours: 2 });
+  const grantEnd = Date.now();
+  const sharedResult = await waitFor(async () => (await request<Ticket>('retail', 'ticket/' + shared.id, 200)).result);
+  const vote = { revision: sharedResult.revision, sentiment: 'down', note: '本版仅供可读者核对' };
+  const voteRoute = 'ticket/' + shared.id + '/feedback';
+  await request('reader', voteRoute, 403, vote);
+  await request('product', voteRoute, 409, vote);
+  await request('retail', voteRoute, 200, vote);
+  await request('retail', voteRoute, 200, vote);
+  const voted = await request<Ticket>('retail', 'ticket/' + shared.id, 200);
+  assert.equal(voted.feedback.length, 1);
+  assert.equal(voted.feedback[0]?.note, vote.note);
+  assert.deepEqual((await request<Ticket>('product', 'ticket/' + shared.id, 200)).feedback, []);
+  await request('retail', voteRoute, 200, { revision: vote.revision, sentiment: 'withdraw' });
+  assert.deepEqual((await request<Ticket>('retail', 'ticket/' + shared.id, 200)).feedback, []);
   const expiry = (await request<ReturnType<Collaboration['projectKnowledgeAccess']>>('retail', accessPolicy('store'), 200))[0]?.expires;
-  assert.ok(expiry && Math.abs(expiry - Date.now() - 2 * 3600_000) < 10_000);
+  // Anchor the two-hour grant to its own request, independent of how long execution and voting take.
+  assert.ok(expiry && expiry >= grantStart + 2 * 3600_000 && expiry <= grantEnd + 2 * 3600_000);
   await request('product', accessPolicy('store'), 200, { hours: 3 });
   assert.equal((await request<ReturnType<Collaboration['projectKnowledgeAccess']>>('retail', accessPolicy('store'), 200))[0]?.expires, expiry);
   const personal = await start('engineer', '我的小屏代办', { personal: true });

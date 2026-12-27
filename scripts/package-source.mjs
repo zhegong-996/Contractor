@@ -13,15 +13,20 @@ const destination = path.resolve(args.find(value => value !== '--committed') ?? 
 const stage = mkdtempSync(path.join(os.tmpdir(), 'contractor-source-'));
 
 const publicPaths = [
-  '.gitignore', '.gitmodules', '.github', 'AGENTS.md', 'CONTRIBUTING.md', 'DESIGN.md', 'LICENSE', 'PRODUCT.md', 'README.md',
-  'SECURITY.md', 'THIRD_PARTY_NOTICES.md', 'package.json', 'package-lock.json', 'sources.lock.json', 'tsconfig.json',
+  '.gitignore', '.gitmodules', '.github', 'AGENTS.md', 'CONTRIBUTING.md', 'DESIGN.md', 'GOVERNANCE.md', 'LICENSE', 'PRODUCT.md', 'README.md',
+  'SECURITY.md', 'THIRD_PARTY_NOTICES.md', 'TRADEMARKS.md', 'package.json', 'package-lock.json', 'sources.lock.json', 'tsconfig.json',
   'bin', 'fixtures', 'integrations', 'licenses', 'scripts', 'src', 'tests', 'workbench',
   'docs',
 ];
 const upstreamPaths = {
-  superagent: ['LICENSE', 'README.md', 'package.json', 'locale', 'prompts', 'skills', 'src'],
-  autoloop: [],
-  'octop-gateway': ['LICENSE', 'README.md', 'pyproject.toml', 'src'],
+  // Ship only the pinned core dependency graph. Hosts, optional connectors and examples
+  // are not dependencies of the workbench and are not part of its source distribution.
+  superagent: ['LICENSE', 'package.json', 'src/core', 'src/admission.ts', 'src/kv.ts', 'src/limits.ts',
+    'src/policy.ts', 'src/app/effects.ts', 'src/app/store.ts', 'src/app/store-read.ts',
+    'src/app/versions.ts', 'src/infra/health.ts',
+    'src/infra/text.ts', 'src/sources/github-trigger.ts'],
+  autoloop: ['LICENSE', 'package.json', 'host', 'kernel', 'protocol', 'worker', 'plugins/command',
+    'plugins/codex', 'plugins/claude', 'plugins/acp'],
   'octop-memory': ['LICENSE', 'README.md', 'pyproject.toml', 'src'],
 };
 const files = (directory, selection = []) => [...new Set(execFileSync('git', [
@@ -59,6 +64,8 @@ try {
     checkCommitted(directory, selection);
     copy(directory, prefix, files(directory, selection));
   }
+  // Check the files recipients actually get, including links from the entry documents.
+  execFileSync(process.execPath, ['scripts/check-docs.mjs'], { cwd: path.join(stage, name), stdio: 'inherit' });
   mkdirSync(destination, { recursive: true });
   const artifact = path.join(destination, name + '.tar.gz');
   execFileSync('tar', ['-czf', artifact, '-C', stage, name], {

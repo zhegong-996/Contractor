@@ -10,11 +10,6 @@
       "commit": "ba8cf6d8cf24f9ce005958c15d88f2d9cff7f05d",
       "license": "MIT"
     },
-    "octop-gateway": {
-      "url": "https://github.com/TencentCloud/octop-gateway",
-      "commit": "224ed078ce20042fb5fa59240d6e3c7c34bcd67f",
-      "license": "MIT"
-    },
     "octop-memory": {
       "url": "https://github.com/TencentCloud/octop-memory",
       "commit": "37ef325d46f13181eba69591604465d04c95cb5f",

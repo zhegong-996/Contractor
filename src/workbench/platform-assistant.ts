@@ -197,13 +197,14 @@ export function openPlatformAssistant(store: Pick<SuperAgentStore, 'db' | 'atomi
         : db.prepare('SELECT COUNT(*) AS calls FROM workbench_platform_assistant_call WHERE opened>=? AND purpose<>?').get(since(), 'personal');
       if (Number(count?.calls) >= (personalCall ? 100 : setting().dailyLimit))
         throw new WorkbenchError('已达到今日模型调用上限。', 409);
-      const blocked = ports.points.admit(project ? [{ kind: 'project', subject: project }, pool] : [pool], quote, true);
+      const blocked = ports.points.admit([{ kind: 'member', subject: actor }, pool,
+        ...(project ? [{ kind: 'project' as const, subject: project }] : [])], quote, true);
       if (blocked) throw new WorkbenchError(blocked, 409);
       const row = db.prepare(`INSERT INTO workbench_platform_assistant_call(opened,provider,model,purpose,actor,state,harness)
         VALUES(?,?,?,?,?,'pending',?)`).run(Date.now(), selected.provider, selected.model, purpose, actor, JSON.stringify(prepared.stamp));
       // Scheduler attempts have positive IDs. Model drafts are synchronous and use the same quota ledger.
       const id = Number(row.lastInsertRowid);
-      if (!ports.budgets.reserve({ ...pool, run: -id, attempt: 1, agent: '$platform-assistant', project, owner: actor }))
+      if (!ports.budgets.reserve({ ...pool, run: -id, attempt: 1, agent: '$platform-assistant', project, owner: actor, requester: actor }))
         throw new WorkbenchError('当前调用额度已用尽。', 409);
       ports.points.reserve(-id, 1, quote);
       return id;

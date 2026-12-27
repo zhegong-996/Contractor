@@ -25,7 +25,7 @@ export function MentionPopover({ agents, query, index, disabled, onPick, onIndex
   return <div className="mention-popover" role="listbox" aria-label="可提及的 Agent">
     {matches.map((agent, i) => <button type="button" role="option" aria-selected={i === index} key={agent.id}
       className="mention-item" data-active={i === index || undefined} disabled={disabled}
-      onMouseEnter={() => onIndex(i)} onMouseDown={event => { event.preventDefault(); onPick(agent); }}>
+      onMouseEnter={() => onIndex(i)} onMouseDown={event => event.preventDefault()} onClick={() => onPick(agent)}>
       <Avatar value={agent.title} kind="agent" /><span className="mention-item-text">
         <strong>{agent.title}</strong><small>{agent.owner}</small></span>
       {i === index && <Check aria-hidden="true" size={15} />}
@@ -34,19 +34,20 @@ export function MentionPopover({ agents, query, index, disabled, onPick, onIndex
 }
 
 export function MentionChips({ entries, onRemove, onDevice }: {
-  entries: { participant: Agent; choices: { id: string; label: string }[]; selected: string }[];
+  entries: { participant: Agent; choices: { id: string; label: string; disabled: boolean }[]; selected: string; deviceLabel?: string }[];
   onRemove: (id: string) => void; onDevice: (agent: string, device: string) => void;
 }) {
   return <div className="mention-chips" aria-label="已提及的 Agent">
-    {entries.map(({ participant, choices, selected }) => {
+    {entries.map(({ participant, choices, selected, deviceLabel }) => {
       return <span className="mention-chip" key={participant.id}>
         <Avatar value={participant.title} kind="agent" />
         <span className="mention-chip-name">{participant.title}</span>
+        {deviceLabel && <span className="mention-device" title={deviceLabel}>{deviceLabel}</span>}
         {choices.length > 1 && <select aria-label={participant.title + ' · 执行设备'} value={selected}
           onChange={event => onDevice(participant.id, event.target.value)}>
-          {choices.map(choice => <option value={choice.id} key={choice.id}>{choice.label}</option>)}
+          {choices.map(choice => <option value={choice.id} key={choice.id} disabled={choice.disabled}>{choice.label}</option>)}
         </select>}
-        <button type="button" aria-label={'移除 ' + participant.title} onClick={() => onRemove(participant.id)}><X size={13} /></button>
+        <button type="button" aria-label={'移除 ' + participant.title} onClick={() => onRemove(participant.id)}><X size={15} /></button>
       </span>;
     })}
   </div>;

@@ -32,7 +32,7 @@ export function EngineeringReview({ ticket, project }: { ticket: Ticket; project
       {row.answer && <p><strong>{row.answeredBy && name(row.answeredBy)}</strong> · {row.answer}</p>}
       {ticket.runs.filter(run => run.engineeringDecisions?.includes(row.id)).map(run =>
         <a className="text-button" key={run.id} href={runRoute(ticket.project, ticket.id, run.id)}>已装入执行 #{run.id}</a>)}
-      <div className="actions">{row.canAnswer && <Button size="sm" onClick={() => edit('answer', handover ? row.recipient : row.actor, row.id, handover)}>{handover ? '填写接手说明' : '答复并回传'}</Button>}
+      <div className="actions">{row.canAnswer && <Button size="sm" onClick={() => edit('answer', handover ? row.recipient : row.actor, row.id, handover)}>{handover ? '填写接手说明' : '答复研发'}</Button>}
         {row.canReceive && <Button size="sm" disabled={busy} onClick={() => void send({ action: 'received', id: row.id }, handover ? '已确认本版交接' : '已接回本版工单')}>{handover ? '确认交接' : '接回处理'}</Button>}
         {row.canReceive && ticket.actions.resume && !ticket.endReason && ticket.recovery && <Button size="sm" variant="outline" disabled={busy}
           onClick={() => void send({ action: 'received', id: row.id, resume: true }, '接续状态见执行记录')}>{handover ? '确认交接并请求接续' : '接回并请求接续'}</Button>}
@@ -83,7 +83,7 @@ export function ProjectHealth({ workspace }: { workspace: Overview }) {
           <div data-risk={row.blocked > 0}><dt>执行阻塞</dt><dd>{row.blocked}</dd></div>
           <div data-risk={row.decisions > 0}><dt>待研发答复</dt><dd>{row.decisions}</dd></div>
           <div data-risk={row.quotaBlocked}><dt>{row.period === 'day' ? '今日' : '本月'} Token</dt><dd>
-            <a href={routeFor(row.project, 'project', undefined, 'usage')}>{row.metered ? row.tokens.toLocaleString() : '未启用'}</a>
+            {row.metered ? <a href={routeFor(row.project, 'project', undefined, 'usage')}>{row.tokens.toLocaleString()}</a> : '未启用'}
           </dd>{row.quotaBlocked && <small>额度已达上限</small>}{!!row.incomplete && <small>有待补用量</small>}</div>
         </dl>
         {row.waiting.map(item => <a className="engineering-issue" key={item.id} href={routeFor(row.project, 'work', item.id, 'activity')}>

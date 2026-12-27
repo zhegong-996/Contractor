@@ -4,7 +4,6 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { root, runtime } from '../config.ts';
 import type { Agent, Project } from './config.ts';
-import { digestAgentId, discussionRule, discussionZone } from './discussion.ts';
 import { claimWhenAnswered } from './execution-gates.ts';
 import { formerName } from './compatibility.ts';
 import { assignmentEvent, executionSource, ruleName, workerName, type ExecutionHub } from './execution/contract.ts';
@@ -40,25 +39,17 @@ export async function openExecution(agents: Agent[], projects: Project[]) {
     const adapter = pathToFileURL(path.join(root, 'src/workbench/cursor.ts')).href;
     await writeFile(path.join(plugins, 'agent.ts'), 'export { default } from ' + JSON.stringify(adapter) + ';\n', { mode: 0o600 });
   }
-  const digestAgents = projects.flatMap(project => {
-    const selected = project.discussion && agents.find(agent => agent.id === project.discussion!.agent);
-    return selected ? [{ ...selected, id: digestAgentId(project.id), model: project.discussion!.model ?? selected.model,
-      effort: selected.engine === 'codex' ? project.discussion!.effort : undefined }] : [];
-  });
   const rules = {
-    timezone: discussionZone,
+    timezone: 'Asia/Shanghai',
     sources: { [executionSource]: { name: 'Contractor' } },
-    agents: Object.fromEntries([...agents.map(a => ({ ...a, effort: undefined })), ...digestAgents].map(a => [a.id, {
+    agents: Object.fromEntries([...agents.map(a => ({ ...a, effort: undefined }))].map(a => [a.id, {
       name: a.title, worker: nativeWorker, use: a.engine === 'octop' ? 'contractor-octop' : a.engine, access: 'read', timeout: 8,
       ...(a.model ? { model: a.model } : {}), ...(a.command ? { command: a.command } : {}), ...(a.effort ? { effort: a.effort } : {}),
     }])),
     rules: [...agents.map(a => ({
       name: ruleName(a.id), when: { source: executionSource, types: [assignmentEvent(a.id)] }, to: a.id, cwd,
       prompt: '按工单授权提供专业意见', parallel: 1, tell: 'needed',
-    })), ...projects.flatMap(project => project.discussion ? [{
-      name: discussionRule(project.id), when: { cron: project.discussion.cron }, to: digestAgentId(project.id), cwd, tell: 'never',
-      prompt: '整理经授权的项目群反馈',
-    }] : [])],
+    }))],
   };
   await writeFile(path.join(home, 'rules.json'), JSON.stringify(rules), { mode: 0o600 });
   const at = (file: string) => pathToFileURL(path.join(root, 'upstream/autoloop', file)).href;
@@ -79,7 +70,7 @@ export async function openExecution(agents: Agent[], projects: Project[]) {
       const replay = source === executionSource && native.one('SELECT id FROM events WHERE source=? AND key=?', [previous, event.id]);
       return native.ingest(replay ? previous : source, event);
     },
-    claimNext: (worker, claim, eligible) => claimWhenAnswered(native, worker, claim, eligible),
+    claimNext: (worker, claim, eligible, priority) => claimWhenAnswered(native, worker, claim, eligible, priority),
     runLease: id => native.getView().get('runs', id) as ReturnType<ExecutionHub['runLease']> };
   const { createWorker } = await import(at('worker/worker.ts')) as typeof import('../../upstream/autoloop/worker/worker.ts');
   const registerAgent = (a: Agent) => {

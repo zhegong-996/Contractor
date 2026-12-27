@@ -6,7 +6,6 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { randomUUID } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
-import type { OutboundMessage } from '../upstream/superagent/src/core/index.ts';
 
 const runtime = await mkdtemp(path.join(os.tmpdir(), 'contractor-access-flow-'));
 process.env.COLLAB_STATE_DIR = runtime;
@@ -58,7 +57,7 @@ test('资料授权按 Agent 及所有者隔离，撤权和到期重申保留独�
   assert.equal(knowledge.usable('ticket', entry, reader, third.id), true);
 });
 
-test('原生执行交接先停旧进程，再等新读取方授权；撤权重申重新推送同一资料负责人', { timeout: 75000 }, async t => {
+test('原生执行交接先停旧进程，再等新读取方授权；撤权重申重新由同一资料负责人处理', { timeout: 75000 }, async t => {
   const dir = runtime;
   await mkdir(path.join(dir, 'console'));
   const fixture = path.join(dir, 'agent.mjs');
@@ -84,17 +83,13 @@ test('原生执行交接先停旧进程，再等新读取方授权；撤权重�
   const agent = (id: string, owner: string, mode: string) => ({ id, title: id, owner, projects: ['store'], kind: 'personal',
     execution: { kind: 'test', provider: 'fixture' }, engine: 'command', command: [process.execPath, fixture, marks, mode], function: 'verification', active: true,
     capability: '门店推荐理由核对', skill: '核对授权资料' });
-  const config = settingsSchema.parse({ feishu: { appId: 'app', botId: 'bot', profile: 'test' }, crossChannel: {},
+  const config = settingsSchema.parse({
     projects: [{ id: 'store', title: '门店推荐理由', members: ['owner', 'requester', 'maker', 'replacement'], maintainers: ['owner'],
       dispatch: [{ function: 'verification', agent: 'old-reader' }] }],
     functions: [{ id: 'verification', title: '问题核对' }],
     agents: [agent('old-reader', 'maker', 'old'), agent('new-reader', 'replacement', 'new'), agent('ask-reader', 'maker', 'ask')] });
-  const messages: OutboundMessage[] = [];
-  const work = await openCollaboration(config, auth, async message => { messages.push(message); return 'sent'; });
+  const work = await openCollaboration(config, auth);
   t.after(async () => { await work.close(); await rm(dir, { recursive: true, force: true }); });
-  const account = { provider: 'feishu' as const, namespace: 'app', id: 'ou_owner', label: 'owner' };
-  work.proveAccount(work.accountProof('owner', 'feishu').command.split(' ')[1]!, account);
-  work.confirmAccount('owner', 'feishu', account);
   async function waitFor<T>(condition: string, read: () => T | undefined | Promise<T | undefined>) {
     const deadline = Date.now() + 15000;
     while (Date.now() < deadline) {
@@ -110,10 +105,7 @@ test('原生执行交接先停旧进程，再等新读取方授权；撤权重�
   const started = work.start('requester', { project: 'store', agent: 'old-reader', title: '核对推荐理由', request: '按样本核对',
     nonce: randomUUID(), material: [entry], priority: 'normal' });
   const ticket = await waitFor('首次立项', () => work.resolveStart('requester', started.trigger) ?? undefined);
-  const first = await waitFor('首次资料授权通知', () => work.needsYou('owner').find(d => d.kind === 'access' && d.notification === 'sent'));
-  const notification = messages.find(message => message.channel.address.decision === first.id);
-  assert.ok(notification);
-  assert.doesNotMatch(notification.text, /https?:\/\/|\/api\/needs-you/);
+  const first = await waitFor('首次资料授权待办', () => work.needsYou('owner').find(d => d.kind === 'access'));
   assert.equal((await record()), '');
   const original = work.detail('owner', ticket).requests.find(r => r.id === first.subject)!;
   assert.equal(original.readerAgent, 'old-reader');
@@ -124,11 +116,10 @@ test('原生执行交接先停旧进程，再等新读取方授权；撤权重�
   work.changeAccess('owner', ticket, original.id, 'revoked');
   work.request('requester', ticket, entry, '补充确认后再次申请');
   work.request('requester', ticket, entry, '同轮请求重试');
-  const renewed = await waitFor('再次申请的资料授权通知', () =>
-    work.needsYou('owner').find(d => d.kind === 'access' && d.id !== first.id && d.notification === 'sent'));
+  const renewed = await waitFor('再次申请的资料授权待办', () =>
+    work.needsYou('owner').find(d => d.kind === 'access' && d.id !== first.id));
   assert.equal(work.needsYou('owner').filter(d => d.kind === 'access').length, 1);
   assert.throws(() => work.changeAccess('owner', ticket, original.id, 'granted'), { status: 409 });
-  assert.equal(messages.filter(m => m.channel.address.decision === renewed.id).length, 1);
   work.changeAccess('owner', ticket, renewed.subject, 'granted');
   await waitFor('旧执行首次启动', async () => (await record()).includes('old-started'));
   work.changeAccess('owner', ticket, renewed.subject, 'revoked');
@@ -150,7 +141,7 @@ test('原生执行交接先停旧进程，再等新读取方授权；撤权重�
   await waitFor('交接时向原执行请求停止', async () => (await record()).match(/old-stopping/g)?.length === 2);
   assert.equal(work.needsYou('owner').filter(d => d.kind === 'access').length, 0);
   const replacement = await waitFor('旧执行确认退出后通知新读取方授权', () =>
-    work.needsYou('owner').find(d => d.kind === 'access' && d.notification === 'sent'));
+    work.needsYou('owner').find(d => d.kind === 'access'));
   assert.ok((await record()).includes('old-stopped'));
   assert.ok(!(await record()).includes('new-started'));
   const newRequest = work.detail('owner', ticket).requests.find(r => r.id === replacement.subject)!;
@@ -191,9 +182,6 @@ test('原生执行交接先停旧进程，再等新读取方授权；撤权重�
   assert.equal(work.detail('requester', asking).runs.filter(run => run.state === 'done').length, 2);
 
   // Restoring one document must not mask a second document whose grant expired meanwhile.
-  const makerAccount = { ...account, id: 'ou_maker', label: 'maker' };
-  work.proveAccount(work.accountProof('maker', 'feishu').command.split(' ')[1]!, makerAccount);
-  work.confirmAccount('maker', 'feishu', makerAccount);
   const secondEntry = work.addKnowledge('maker', 'store', { title: '推荐理由验收口径', kind: 'document',
     body: '仅限试点门店，两行说明', conditions: '与门店样本分别授权', visibility: 'restricted' });
   const dualStart = work.start('requester', { project: 'store', agent: 'ask-reader', title: '双资料恢复', request: '分别核对样本与口径',
@@ -213,11 +201,11 @@ test('原生执行交接先停旧进程，再等新读取方授权；撤权重�
   expiry.prepare('UPDATE workbench_access SET expires=0 WHERE id=?').run(criteriaRequest.id);
   expiry.close();
   work.request('requester', dual, entry, '重新核对样本');
-  const sampleRenewal = await waitFor('第一份资料的重授权通知', () =>
-    work.needsYou('owner').find(d => d.ticket === dual && d.kind === 'access' && d.notification === 'sent'));
+  const sampleRenewal = await waitFor('第一份资料的重授权待办', () =>
+    work.needsYou('owner').find(d => d.ticket === dual && d.kind === 'access'));
   work.changeAccess('owner', dual, sampleRenewal.subject, 'granted');
-  const criteriaRenewal = await waitFor('第二份资料的重授权通知', () =>
-    work.needsYou('maker').find(d => d.ticket === dual && d.kind === 'access' && d.notification === 'sent'));
+  const criteriaRenewal = await waitFor('第二份资料的重授权待办', () =>
+    work.needsYou('maker').find(d => d.ticket === dual && d.kind === 'access'));
   assert.notEqual(criteriaRenewal.subject, sampleRenewal.subject);
   assert.notEqual(criteriaRenewal.subject, criteriaRequest.id);
   const newCriteria = work.detail('maker', dual).requests.find(r => r.id === criteriaRenewal.subject)!;
@@ -229,7 +217,6 @@ test('原生执行交接先停旧进程，再等新读取方授权；撤权重�
   work.request('requester', dual, secondEntry, '重复申请第二份资料');
   work.request('requester', dual, secondEntry, '再次重试第二份资料');
   await delay(600);
-  assert.equal(messages.filter(m => m.channel.address.decision === criteriaRenewal.id).length, 1);
   assert.throws(() => work.changeAccess('owner', dual, criteriaRenewal.subject, 'granted'), { status: 403 });
   work.changeAccess('maker', dual, criteriaRenewal.subject, 'granted');
   await waitFor('两份资料重授权后恢复', () => work.detail('requester', dual).work.handoff?.completedAt);

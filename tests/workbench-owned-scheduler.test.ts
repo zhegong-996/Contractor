@@ -55,7 +55,7 @@ test('自研调度器重启后只恢复原租约，断线不释放，停止回�
   assert.equal(hub.claimNext('second-node', 'other-request'), null);
 });
 
-test('独立账本重启后群整理只补最新周期', t => {
+test('独立账本重启后定时整理只补最新周期', t => {
   const dir = mkdtempSync(path.join(os.tmpdir(), 'contractor-schedule-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   let time = Date.parse('2026-11-19T02:00:00Z');
@@ -126,4 +126,33 @@ test('不可重试的失败保留原运行和单次尝试，不自动改排下�
   assert.equal(hub.run(run.run)?.attempts, 1);
   assert.match(hub.run(run.run)?.summary ?? '', /额度已用尽/);
   assert.equal(hub.claimNext('worker', 'claim-next'), null);
+});
+
+test('同一执行规则按紧急度选择就绪工单，租约重试和资格优先', t => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'contractor-priority-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const hub = openScheduler(path.join(dir, 'dispatch.sqlite'), [assignment], Date.now).hub;
+  t.after(() => hub.close());
+  for (const subject of ['normal', 'urgent', 'blocked']) hub.ingest(assignment.source, { ...task(subject), subject });
+  const first = hub.claimNext('node', 'one', row => row.lane !== 'blocked', lane => lane === 'normal' ? 0 : 1)!;
+  assert.equal(first.run, hub.runs('urgent')[0]?.id);
+  assert.deepEqual(hub.claimNext('node', 'one', () => true, () => 0), first);
+  assert.equal(hub.claimNext('other', 'new'), null);
+  hub.finish(first.run, first.token, { outcome: 'done', summary: '已核对' });
+  assert.equal(hub.claimNext('node', 'two')?.run, hub.runs('normal')[0]?.id);
+});
+
+test('容器完整回填两项子单，摘要不含受限正文，异常或委托回执不生成成果', () => {
+  const receipt = (text: string) => report({ text, finished: true }, undefined, 'contractor-container');
+  const body = '三档宽度核对完成\n' + '依据'.repeat(300) + '\n原型修订 123 · 试穿提示';
+  const result = receipt(body);
+  assert.equal(result.events?.length, 1);
+  assert.equal(result.events?.[0]?.type, 'contractor.work-result');
+  assert.equal(result.events?.[0]?.detail, body);
+  assert.ok(!result.summary?.includes('三档'));
+  assert.equal(receipt('FAILED: 没有依据').outcome, 'failed');
+  assert.equal(receipt('没有依据\n```contractor\n{}').ask?.[0]?.key, 'receipt-review');
+  assert.equal(receipt('长'.repeat(4001)).ask?.[0]?.key, 'receipt-review');
+  const delegation = receipt('请核对\n```contractor\n{"events":[{"id":"r","type":"contractor.delegate"}]}\n```');
+  assert.deepEqual(delegation.events?.map(e => e.type), ['contractor.delegate']);
 });

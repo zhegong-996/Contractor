@@ -1,0 +1,1 @@
+export const sensitiveText = /(?:访问密码|密码\s*[:：]|(?:api[_ -]?key|access[_ -]?token|app[_ -]?secret|authorization)\s*[:=：]|\bsk-[\w-]{12,}|#\/activate\/|\bgh[pousr]_[A-Za-z0-9]{20,}|\bgithub_pat_|-----BEGIN [A-Z ]*PRIVATE KEY-----)/i;

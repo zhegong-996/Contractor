@@ -1,5 +1,4 @@
 import type { Trigger } from '../../upstream/superagent/src/core/index.ts';
-import type { OctopIMAddress } from './octop-im-contract.ts';
 import type { Provider, PlatformActor } from './channel-links.ts';
 import type { ResourceView } from './project-resources.ts';
 import type { ExpertAuthority } from './octop-resources.ts';
@@ -14,11 +13,13 @@ import type { ExecutionEvidence, ModelSelection } from './execution-evidence.ts'
 import type { ManualCase } from './product-verification.ts';
 
 export type ExecutionBlockKind = 'model-unavailable' | 'model-authorization' | 'quota' | 'source-changed' | 'execution-endpoint'
-  | 'worktree' | 'result-incomplete' | 'execution-failed' | 'execution-cancelled' | 'authority-changed';
+  | 'worktree' | 'result-incomplete' | 'delegation-rejected' | 'receipt-invalid'
+  | 'execution-failed' | 'execution-cancelled' | 'authority-changed';
 
 export type Work = {
   project: string;
   requester: string;
+  sourceMessage?: string;
   deliveryLead?: string;
   acceptanceAssignee?: { member: string; version: number; at: string };
   agent: string;
@@ -45,7 +46,7 @@ export type Work = {
   delegationRecovery?: { request: string; from: number };
   topic?: string;
   goal?: string;
-  consultation?: { message: string; name: string; feishu?: NonNullable<Trigger['channel']>; octopIM?: OctopIMAddress; account?: PlatformActor;
+  consultation?: { message: string; name: string;
     requiredKnowledge?: KnowledgeRef; private?: true };
   related?: string[];
   branches?: Awaited<ReturnType<typeof inspectBranch>>[];
@@ -64,7 +65,7 @@ export type Work = {
   productCases?: ManualCase[];
   reusedAcceptance?: KnowledgeRef;
   deliveryPr?: DeliveryPull;
-  accepted?: { actor: string; revision: string; at: string; commit?: string };
+  accepted?: { actor: string; revision: string; at: string; commit?: string; receiptId?: string };
   octop?: ExpertAuthority;
 };
 export type MappedIdentity = GitHubIdentity & { member?: string };
@@ -104,6 +105,9 @@ export type Start = {
   goal?: string;
   measure?: Measure; reusedLesson?: string;
   recall?: boolean; personal?: boolean; device?: string;
+  sourceMessage?: string;
+  excludeMemory?: string[];
+  previewMemory?: KnowledgeRef[];
   productCases?: { title: string; expectation: string }[];
   reuseAcceptance?: boolean;
 };

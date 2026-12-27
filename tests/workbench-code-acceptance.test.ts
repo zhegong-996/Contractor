@@ -12,7 +12,6 @@ import test from 'node:test';
 import { checkRunLabel } from '../workbench/src/check-run-label.ts';
 import type { PullCheck } from '../src/workbench/github-delivery.ts';
 import { digest } from '../src/workbench/knowledge.ts';
-import type { OutboundMessage } from '../upstream/superagent/src/core/index.ts';
 import { deliveryTemplates } from '../src/workbench/delivery-template.ts';
 import type { DeliveryEvidence } from '../src/workbench/work-types.ts';
 
@@ -118,7 +117,6 @@ test('交付检查按版本冻结，失败只重核相应证据；独立审查�
   const requiredName = 'store-mobile-layout';
   const codeCheck = (id: number, change: Partial<PullCheck> = {}) => check(id, { name: requiredName, ...change });
   const config = settingsSchema.parse({
-    feishu: { appId: 'app', botId: 'bot', profile: 'test' },
     projects: [{ id: 'store', title: '门店推荐理由', members: ['owner', 'maker', 'auditor'], maintainers: ['owner'],
       resources: [{ source: 'github', externalId: 'team/test', state: 'bound', contributors: ['owner', 'maker'],
         execution: { base: 'main', paths: ['collab-pilot/'], requiredChecks: [{ name: requiredName, app: 'github-actions', appId: 15368 }] } }] }],
@@ -126,13 +124,7 @@ test('交付检查按版本冻结，失败只重核相应证据；独立审查�
     agents: [{ id: 'review', title: '核对', projects: ['store'], active: true, owner: 'maker', function: 'delivery',
       kind: 'personal', execution: { kind: 'test', provider: 'fixture' }, engine: 'command', command: [process.execPath, fixture], capability: '核对推荐理由', skill: '核对' }],
   });
-  const messages: OutboundMessage[] = [];
-  const work = await openCollaboration(config, auth, async message => { messages.push(message); return 'sent'; });
-  for (const member of ['owner', 'maker']) {
-    const identity = { provider: 'feishu' as const, namespace: 'app', id: 'ou_' + member, label: member };
-    work.proveAccount(work.accountProof(member, 'feishu').command.split(' ')[1]!, identity);
-    work.confirmAccount(member, 'feishu', identity);
-  }
+  const work = await openCollaboration(config, auth);
   for (const [member, native] of [['maker', '1'], ['auditor', '2'], ['maker', '3']] as const) {
     const account = { provider: 'github' as const, namespace: 'github.com', id: native, label: member + native };
     work.proveAccount(work.accountProof(member, 'github').command.split(' ')[1]!, account);
@@ -179,7 +171,7 @@ test('交付检查按版本冻结，失败只重核相应证据；独立审查�
   await refresh();
   const missing = await wait(() => {
     const decision = pending('maker', 'delivery');
-    return decision?.notification === 'sent' ? decision : undefined;
+    return decision;
   });
   assert.equal(pending('owner', 'acceptance'), undefined);
   assert.equal(work.overview('owner').tickets.find(ticket => ticket.id === id)?.attention, false);
@@ -228,15 +220,15 @@ test('交付检查按版本冻结，失败只重核相应证据；独立审查�
   await refresh(); await refresh();
   const failed = await wait(() => {
     const decision = pending('maker', 'delivery');
-    return decision?.notification === 'sent' ? decision : undefined;
+    return decision;
   });
   assert.equal(work.detail('owner', id).deliveryStatus?.state, 'ci-failed');
   assert.notEqual(failed.id, missing.id);
-  assert.equal(messages.filter(message => message.channel.address.decision === failed.id).length, 1);
   assert.equal(pending('owner', 'acceptance'), undefined);
   remote.checks = [codeCheck(3)];
   remote.pull.head.sha = foreign; remote.commits[0]!.sha = foreign; await save();
   await assert.rejects(accept(sha), /CI 已变化/);
+  assert.equal(work.detail('owner', id).work.delivery, undefined, '签收时发现远端换版后不能继续使用原交付');
   await refresh();
   assert.equal(work.detail('owner', id).work.delivery, undefined, 'a newer but unrelated head is only a PR observation');
   assert.equal(work.detail('owner', id).work.deliveryPr?.url, remote.pull.html_url);
@@ -251,18 +243,20 @@ test('交付检查按版本冻结，失败只重核相应证据；独立审查�
   await refresh(); await refresh();
   const ready = await wait(() => {
     const decision = pending('owner', 'acceptance');
-    return decision?.notification === 'sent' ? decision : undefined;
+    return decision;
   });
-  assert.equal(messages.filter(message => message.channel.address.decision === ready.id).length, 1);
   assert.equal(pending('maker', 'delivery'), undefined);
   // A later failed attempt hides the review inbox item. Restoring green for the same output doesn't push again.
-  remote.checks = [codeCheck(4, { conclusion: 'failure' })]; await save(); await refresh();
+  remote.checks = [codeCheck(4, { conclusion: 'failure' })]; await save();
+  await assert.rejects(accept(sha), /CI 已变化/);
+  assert.equal(work.detail('owner', id).deliveryStatus?.state, 'ci-failed', '签收时发现的失败立即替换旧绿灯');
+  assert.equal(pending('owner', 'acceptance'), undefined, '无需等下一轮巡检');
+  await refresh();
   assert.equal(work.detail('owner', id).lastGreen, sha);
   assert.equal(work.detail('owner', id).actions.accept, false);
   assert.equal(pending('owner', 'acceptance'), undefined);
   remote.checks = [codeCheck(5)]; await save(); await refresh();
   assert.equal(pending('owner', 'acceptance')?.id, ready.id);
-  assert.equal(messages.filter(message => message.channel.address.decision === ready.id).length, 1);
   const attempts = () => work.detail('owner', id).ciAttempts.filter(item => item.head_sha === sha);
   assert.deepEqual(attempts().filter(item => [4, 5].includes(item.id)).map(item => [item.id, item.conclusion]),
     [[5, 'success'], [4, 'failure']]);
@@ -358,7 +352,6 @@ test('交付检查按版本冻结，失败只重核相应证据；独立审查�
   work.setProjectMemberRole('owner', 'store', 'auditor', 'collaborator');
   await recheck();
   assert.deepEqual(work.detail('owner', id).runs.map(run => run.id), runsBefore);
-  assert.equal(messages.filter(message => message.channel.address.decision === ready.id).length, 1);
   db.prepare("UPDATE workbench_ticket SET value=json_remove(value,'$.deliveryTemplate') WHERE id=?").run(id);
   execution.requiredChecks = initialChecks;
   execution.deliveryTemplate = undefined;
@@ -413,7 +406,6 @@ test('交付检查按版本冻结，失败只重核相应证据；独立审查�
   await save();
   await assert.rejects(accept(sha, { id: 15, statusId: 26 }), /部署环境、版本或状态/);
   await refresh();
-  assert.equal(messages.filter(message => message.channel.address.decision === ready.id).length, 1);
   await assert.rejects(accept(sha, { id: 15, statusId: 26 }), /部署环境、版本或状态/);
   const gate = work.detail('owner', id).deploymentGate;
   assert.deepEqual(gate, { environment, selection: { id: 16, statusId: 28 } });
@@ -479,10 +471,27 @@ test('交付检查按版本冻结，失败只重核相应证据；独立审查�
   await assert.rejects(accept(sha, gate?.selection), /需求验收证据已变化/);
   await recheck();
   assert.equal(work.detail('owner', id).deliveryStatus?.state, 'verification-missing');
+  // The team now requires sign-off. Old acceptance links and a missing
+  // browser report must not open either gate, even with a passing CI job.
+  config.projects[0]!.approvals = [{ id: 'release', title: '交付审批', members: ['maker'], requireAll: false }];
+  const signOff = () => work.needsYou('maker').filter(row => row.ticket === id && row.kind === 'approval');
+  assert.equal(signOff().length, 0);
+  assert.equal(pending('owner', 'acceptance'), undefined);
   secondProof();
   await save(); await recheck(); await recheck();
   assert.equal(work.detail('owner', id).productVerification?.execution?.proof?.attempt, 2);
   assert.equal(Number(db.prepare('SELECT count(*) AS rows FROM workbench_product_browser WHERE ticket=?').get(id)?.rows), 2);
+  assert.equal(signOff().length, 1);
+  assert.equal(pending('owner', 'acceptance'), undefined);
+  await assert.rejects(accept(sha, gate?.selection), /请先完成本版的审批流程/);
+  const stage = { revision: output.revision, stage: 0 };
+  assert.throws(() => work.approveTicket('owner', id, stage), { status: 409 });
+  assert.throws(() => work.approveTicket('maker', id, { ...stage, revision: '0'.repeat(64) }), { status: 409 });
+  work.approveTicket('maker', id, stage);
+  assert.equal(signOff().length, 0);
+  assert.throws(() => work.approveTicket('maker', id, stage), { status: 409 });
+  assert.equal(work.needsYou('owner').filter(row => row.ticket === id && row.kind === 'acceptance').length, 1);
+  assert.equal(work.detail('owner', id).work.accepted, undefined);
   await save();
   await accept(sha, gate?.selection);
   await accept(sha, { id: 16, statusId: 28 });

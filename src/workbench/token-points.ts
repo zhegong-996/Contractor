@@ -4,10 +4,15 @@ import type { Usage } from './execution/protocol.ts';
 import { budgetCycle, type BudgetPeriod } from './agent-budget.ts';
 
 const scale = 1000;
-const scopeKind = z.enum(['project', 'platform', 'personal', 'execution', 'agent']);
+const scopeKind = z.enum(['project', 'platform', 'personal', 'execution', 'agent', 'member']);
 const name = z.string().trim().min(1).max(100);
 const points = z.number().min(0).max(1_000_000_000).multipleOf(0.001);
+const exchange = z.object({
+  from: z.string().regex(/^[A-Z]{3}$/), to: z.string().regex(/^[A-Z]{3}$/),
+  rate: z.number().positive().max(1_000_000),
+}).strict().refine(x => x.from !== x.to || x.rate === 1, '同币种汇率必须为 1');
 const basis = z.object({
+  exchange: exchange.optional(),
   provider: name, model: name, multiplier: z.number().min(0.001).max(100).multipleOf(0.001),
   reserveTokens: z.number().int().min(1).max(10_000_000),
 }).strict();
@@ -34,6 +39,10 @@ const measure = (tokens: number, rate: Rate) => {
 export class TokenPoints {
   constructor(private readonly db: DatabaseSync, private readonly now = Date.now) {
     db.exec(`
+      CREATE TABLE IF NOT EXISTS workbench_execution_control (
+        id INTEGER PRIMARY KEY CHECK(id=1), paused INTEGER NOT NULL, revision INTEGER NOT NULL
+      );
+      INSERT OR IGNORE INTO workbench_execution_control VALUES (1,0,0);
       CREATE TABLE IF NOT EXISTS workbench_point_policy (id INTEGER PRIMARY KEY CHECK(id=1), value TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS workbench_point_limit (
         kind TEXT NOT NULL, subject TEXT NOT NULL, period TEXT NOT NULL, units INTEGER NOT NULL, PRIMARY KEY(kind,subject)
@@ -46,6 +55,16 @@ export class TokenPoints {
         tokens INTEGER, state TEXT NOT NULL DEFAULT 'reserved', PRIMARY KEY(run,attempt)
       );
     `);
+  }
+
+  control() {
+    const row = this.db.prepare('SELECT paused,revision FROM workbench_execution_control WHERE id=1').get()!;
+    return { paused: !!row.paused, revision: Number(row.revision) };
+  }
+
+  changeControl(paused: boolean, revision: number) {
+    return !!this.db.prepare('UPDATE workbench_execution_control SET paused=?,revision=revision+1 WHERE id=1 AND revision=? AND paused<>?')
+      .run(Number(paused), revision, Number(paused)).changes;
   }
 
   policy(): PointPolicy {
@@ -83,6 +102,7 @@ export class TokenPoints {
     const period: BudgetPeriod = policy?.period === 'day' ? 'day' : 'month';
     const since = budgetCycle(period, this.now());
     const [filter, args] = scope.kind === 'project' ? ['c.project=?', [scope.subject]]
+      : scope.kind === 'member' ? ['c.requester=?', [scope.subject]]
       : scope.kind === 'agent' ? ['c.project=? AND c.agent=?', scope.subject.split('/')]
       : ['c.kind=? AND c.subject=?', [scope.kind, scope.subject]];
     const row = this.db.prepare(`SELECT COALESCE(SUM(p.billed),0) AS billed, COALESCE(SUM(p.reserved),0) AS reserved,
@@ -113,12 +133,13 @@ export class TokenPoints {
   }
 
   admit(scopes: PointScope[], quote?: PointQuote, checkQuote = false) {
+    if (this.control().paused) return '平台已暂停执行，请等管理员恢复。';
     if (!this.policy().enabled) return;
     if (checkQuote && !quote) return '实际选用的模型尚未配置 Token 积分倍率';
     for (const scope of scopes) {
       const budget = this.view(scope);
       if (budget.remaining === null) continue;
-      const label = { project: '项目总积分', platform: '平台整理积分', personal: '个人代办积分', execution: '项目执行积分', agent: '当前 Agent 积分' }[scope.kind];
+      const label = { project: '项目总积分', platform: '平台整理积分', personal: '个人代办积分', execution: '项目执行积分', agent: '当前 Agent 积分', member: '成员总积分' }[scope.kind];
       if (budget.remaining === 0) return label + '已用尽或已全部预留';
       if (quote && Math.round(budget.remaining * scale) < quote.reserved) return label + '余额不足，无法预留此模型所需积分';
     }
@@ -151,10 +172,12 @@ export class TokenPoints {
   }
 
   receipts(project: string) {
-    return this.db.prepare(`SELECT p.* FROM workbench_point_charge p JOIN workbench_budget_charge c ON c.run=p.run AND c.attempt=p.attempt
+    return this.db.prepare(`SELECT p.*,c.amount FROM workbench_point_charge p JOIN workbench_budget_charge c ON c.run=p.run AND c.attempt=p.attempt
       WHERE c.project=? ORDER BY p.run,p.attempt`).all(project).map(row => {
         const { reserved: original, ...rate }: PointQuote = JSON.parse(String(row.quote));
-        return { run: Number(row.run), attempt: Number(row.attempt), ...rate, state: row.state as ChargeState,
+      const converted = rate.exchange && typeof row.amount === 'number'
+        ? { amount: Number((row.amount * rate.exchange.rate).toFixed(8)), currency: rate.exchange.to, original: row.amount } : undefined;
+      return { ...(converted && { converted }), run: Number(row.run), attempt: Number(row.attempt), ...rate, state: row.state as ChargeState,
           initialReservation: original / scale, outstanding: Number(row.reserved) / scale, tokens: row.tokens as number | null,
           overReservation: row.billed === null ? null : Math.max(0, Number(row.billed) - original) / scale,
           charged: row.billed === null ? null : Number(row.billed) / scale };

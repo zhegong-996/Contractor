@@ -26,7 +26,7 @@ export function openModelRouting(readAgent: (id: string) => Agent | undefined,
     const route = modelRouteFor(project, agent.id, purpose);
     const provider = agent.execution?.provider;
     if (!route) {
-      const model = purpose === 'summary' ? project.discussion?.model ?? agent.model : agent.model;
+      const model = agent.model;
       if (!platformAllows(provider, model)) throw new ModelRouteError('平台模型服务已暂停或未允许此模型。', 'model-authorization');
       return;
     }

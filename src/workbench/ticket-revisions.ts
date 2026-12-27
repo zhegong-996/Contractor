@@ -2,12 +2,12 @@ import { key, type Engine, type Ticket } from '../../upstream/superagent/src/cor
 import type { SuperAgentStore } from '../superagent-ports.ts';
 import type { Agent, Project } from './config.ts';
 import { WorkbenchError } from './errors.ts';
-import type { Iterations } from './iterations.ts';
+import { type Iterations, reviewStamp } from './iterations.ts';
 import type { AccessReader, KnowledgeEntry, KnowledgeRef, ProjectKnowledge } from './knowledge.ts';
 import type { Assembled, Output, Work } from './work-types.ts';
 import type { DevelopmentTarget } from './development.ts';
 import { verifyDeliveryTopic, type DeliveryTemplate } from './delivery-template.ts';
-import { freezeManualCases, type ProductVerification } from './product-verification.ts';
+import { failedCases, type FailedCase, freezeManualCases, type ProductVerification } from './product-verification.ts';
 import type { DeliveryStages } from './delivery-stages.ts';
 
 type RevisionPorts = {
@@ -68,21 +68,31 @@ export function openTicketRevisions(store: Pick<SuperAgentStore, 'atomic' | 'tic
     return rotated;
   }
 
-  function revise(actor: string, id: string, input: { revision: string; reason: string; kind?: 'rejected' | 'continued' | 'rechecked'; material?: string[]; device?: string;
+  function revise(actor: string, id: string, input: { revision: string; reviewStamp?: string; reason: string; kind?: 'rejected' | 'continued' | 'rechecked'; material?: string[]; device?: string;
     consultation?: NonNullable<NonNullable<Work['continuation']>['consultation']>; knowledge?: KnowledgeRef;
-    productCases?: { title: string; expectation: string }[] }) {
+    failedCase?: FailedCase; productCases?: { title: string; expectation: string }[] }) {
     const { ticket, work, project } = ticketFor(id, actor);
     if (actor !== work.requester || !mayStart(project, actor)) throw new WorkbenchError('由原发起人决定打回或开启下一版。', 403);
     const kind = input.kind ?? 'rejected';
     if (work.consultation) {
-      if (!input.knowledge || work.consultation.private || work.consultation.feishu || work.consultation.octopIM || work.source !== 'web'
+      if (!input.knowledge || work.consultation.private || work.source !== 'web'
         || readAgent(work.agent)?.engine !== 'octop' || input.material || input.device || input.consultation || input.productCases || kind !== 'rejected')
         throw new WorkbenchError('工作台只读咨询修正必须指定一条知识，沿用原 Agent。', 409);
     } else if (input.knowledge) {
       throw new WorkbenchError('指定知识修正仅用于工作台只读咨询。', 409);
     }
+    // Older clients only identified a revision. A versioned form also
+    // distinguishes a retry of the same decision from a competing draft.
+    const requestKey = input.reviewStamp === undefined ? undefined : key('revision-request', actor, input.reviewStamp, kind,
+      input.reason, JSON.stringify([input.material, input.device, input.knowledge, input.consultation, input.failedCase, input.productCases]));
     const existing = iterations.get(id, input.revision, kind);
-    if (existing) return { version: existing.version + 1 };
+    if (existing) {
+      if (requestKey !== existing.requestKey || input.failedCase?.evidence !== existing.failedCase?.evidence || input.failedCase && existing.reason !== input.reason)
+        throw new WorkbenchError('本版已经处理，新的要求没有提交。请先查看原单的最新进展。', 409);
+      return { version: existing.version + 1 };
+    }
+    if (input.reviewStamp !== undefined && input.reviewStamp !== reviewStamp(id, work, input.revision))
+      throw new WorkbenchError('交付版本或验收状态已变化，未启动新一轮。请核对当前工单。', 409);
     const readable = readableOutput(id);
     const recheck = kind === 'rechecked';
     const stored = recheck && !readable && !work.accepted && !work.development && !work.consultation && !input.consultation
@@ -126,13 +136,17 @@ export function openTicketRevisions(store: Pick<SuperAgentStore, 'atomic' | 'tic
     return store.atomic(() => {
       const currentVersion = work.version ?? 1;
       if (work.accepted && !iterations.get(id, work.accepted.revision, 'accepted'))
-        iterations.record(id, { version: currentVersion, ...work.accepted, kind: 'accepted', delivery: work.delivery, template: work.deliveryTemplate });
+        iterations.record(id, { version: currentVersion, ...work.accepted, kind: 'accepted', delivery: work.delivery, template: work.deliveryTemplate, approvals: work.approvals });
       const checks = product(id, output.revision, work, work.development ? work.delivery : undefined);
-      iterations.record(id, { version: currentVersion, revision: output.revision, kind, actor, at: new Date().toISOString(),
+      const target = input.failedCase;
+      if (target && (kind !== 'rejected' || !failedCases(checks).some(row => row.kind === target.kind
+        && row.id === target.id && row.evidence === target.evidence)))
+        throw new WorkbenchError('这一项的结果或对应提交已变化，未打回。请查看最新测试结果。', 409);
+      iterations.record(id, { version: currentVersion, revision: output.revision, kind, failedCase: target, actor, at: new Date().toISOString(),
         reason: input.reason, delivery: work.delivery, commit: work.delivery?.headSha, template: work.deliveryTemplate,
-        product: checks, stages: readable && ports.stages(ticket, work, output, checks), topic: work.topic });
+        approvals: work.accepted ? undefined : work.approvals, product: checks, stages: readable && ports.stages(ticket, work, output, checks), topic: work.topic }, requestKey);
       const { accepted: _accepted, delivery: _delivery, handoff: _handoff, developmentOffer: _offer, developmentResponse: _response,
-        localRetry: _retry, ...rest } = work;
+        localRetry: _retry, approvals: _approvals, ...rest } = work;
       const marker = key('work-revision', id, output.revision);
       const recall = work.recall?.flatMap(ref => {
         const entry = knowledge.current(ref);
@@ -144,7 +158,7 @@ export function openTicketRevisions(store: Pick<SuperAgentStore, 'atomic' | 'tic
         ...(work.consultation && requiredKnowledge && { consultation: { ...work.consultation, requiredKnowledge } }),
         ...(work.development && { approvalRequired: true, developmentApproval: undefined,
           deliveryTemplate: freezeTemplate?.(work.project, work.development) ?? work.deliveryTemplate }),
-        ...(input.productCases && { productCases: freezeManualCases(input.productCases) }),
+        ...(input.productCases && { productCases: freezeManualCases(input.productCases, work.productCases ?? []) }),
         reusedAcceptance: work.reusedAcceptance && material.includes(work.reusedAcceptance.id)
           && knowledge.current(work.reusedAcceptance.id)?.revision === work.reusedAcceptance.revision ? work.reusedAcceptance : undefined };
       verifyDeliveryTopic(next.deliveryTemplate, next.topic);
@@ -156,7 +170,7 @@ export function openTicketRevisions(store: Pick<SuperAgentStore, 'atomic' | 'tic
         if (entry?.visibility === 'restricted' && !knowledge.usable(id, entry, accessReader(next)))
           requestAccess(id, next, entry, actor, '原发起人要求第 ' + next.version + (recheck ? ' 版重新核对' : ' 版修改') + '，请核对本版执行访问');
       }
-      // Attach through the native Engine to exactly this ticket. Reusing a shared IM thread
+      // Attach through the native Engine to exactly this ticket. Reusing a shared thread
       // would fan the rejection out to other tickets subscribed to the same conversation.
       engine.receive({ id: marker, source: 'web', actor: { source: 'web', id: actor }, human: true, addressed: 'direct',
         threads: [{ source: 'web', id: marker }], at: next.continuation!.at, text: input.reason, meta: { project: work.project } });

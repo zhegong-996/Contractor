@@ -1,6 +1,6 @@
 # 第一次用执行端接单
 
-适合在同一台电脑体验一张只读工单。使用 GitHub 首页的 Git 和 Node.js 环境，再在执行机准备 Claude Code 与自己的 DeepSeek 凭据。样例使用 DeepSeek Flash。公司部署使用团队 HTTPS 地址及对应的渠道授权。 [DeepSeek 接入 Claude Code](https://api-docs.deepseek.com/guides/anthropic_api/) · [跨主机执行端](WORKBENCH-REMOTE-RUNNER.md)
+适合在同一台电脑体验一张只读工单。使用 GitHub 首页的 Git 和 Node.js 环境，再在执行机准备 Claude Code 与自己的 DeepSeek 凭据。样例使用 DeepSeek Flash。团队成员从工作台的一次性邀请设置密码，再使用团队 HTTPS 地址和原账号登录。项目、设备与源站分别授权。 [DeepSeek 接入 Claude Code](https://api-docs.deepseek.com/guides/anthropic_api/) · [跨主机执行端](WORKBENCH-REMOTE-RUNNER.md)
 
 ## 1. 启动示例工作台
 

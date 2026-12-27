@@ -9,7 +9,7 @@ test('知识健康探测区分未启用、断线、真实应答与恢复，合�
   const dir = await mkdtemp('/tmp/contractor-index-health-');
   t.after(() => rm(dir, { recursive: true, force: true }));
   const address = dir + '/index.sock';
-  const config = { python: '/missing/python', indexSocket: address, profiles: [], feishuGateway: false };
+  const config = { python: '/missing/python', indexSocket: address, profiles: [] };
   const check = knowledgeHealth(config, 0);
   assert.equal((await knowledgeHealth()()).state, 'disabled');
   assert.equal((await check()).state, 'unavailable');

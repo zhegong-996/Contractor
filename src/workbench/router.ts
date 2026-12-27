@@ -1,5 +1,4 @@
 import type { Agent, Project } from './config.ts';
-import type { Destination, Proposal } from './discussion.ts';
 
 type Dispatch = Project['dispatch'];
 
@@ -10,27 +9,13 @@ export function matchWorkReferences(references: Iterable<string>, mayLink: (tick
   return { ticket: candidates[0] };
 }
 
-export function confirmedDiscussionDestination(proposal: Proposal, matched?: { id: string; topic?: string }): Destination {
-  if (proposal.action === 'dismiss') return { action: 'dismiss' };
-  if (matched && proposal.action !== 'review') return { action: 'link', ticket: matched.id, topic: matched.topic };
-  return { action: proposal.action, ticket: proposal.action === 'review' ? proposal.ticket : undefined, topic: proposal.topic };
-}
-
-export function routeDiscussion(proposal: Proposal, evidence: { matched: string | null | undefined; current?: string;
-  conflict: boolean; unverified: boolean; suggested?: string; matchedTopic?: string }): Destination {
-  const { matched, current, conflict, unverified, suggested, matchedTopic } = evidence;
-  if (matched === null || unverified || conflict || current !== (matched ?? undefined)
-    || (proposal.action === 'link' && (!matched || matched !== suggested)))
-    return { action: 'review', ticket: suggested, topic: proposal.topic };
-  return confirmedDiscussionDestination({ ...proposal, ticket: suggested }, matched ? { id: matched, topic: matchedTopic } : undefined);
-}
 
 function topicScopes(topic?: string, parent?: string) {
   return new Set([topic ?? parent, parent, undefined]);
 }
 
 export function selectProjectAgent(dispatch: Dispatch, request: { topic?: string; parent?: string; explicit?: string; function?: string; legacyLead?: string },
-  activeAgent: (id: string) => Agent | undefined): Agent | undefined {
+  activeAgent: (id: string) => Agent | undefined, cost?: (agent: Agent) => number): Agent | undefined {
   if (request.explicit && request.explicit !== 'auto') {
     const agent = activeAgent(request.explicit);
     return agent && (!request.function || request.function === agent.function) ? agent : undefined;
@@ -40,7 +25,16 @@ export function selectProjectAgent(dispatch: Dispatch, request: { topic?: string
     const rules = candidates.filter(rule => rule.topic === scope);
     if (!rules.length) continue;
     // More than one configured lead needs a human decision, even if only one is currently on duty.
-    return rules.length === 1 ? activeAgent(rules[0]!.agent) : undefined;
+    if (rules.length !== 1) return;
+    const rule = rules[0]!;
+    if (!rule.alternates?.length || !cost) return activeAgent(rule.agent);
+    // Stable ties preserve the configured lead. Never broaden the pool to unrelated agents.
+    return [rule.agent, ...rule.alternates].flatMap(id => {
+      const agent = activeAgent(id);
+      if (!agent || agent.function !== rule.function) return [];
+      const rank = cost(agent);
+      return Number.isFinite(rank) ? [{ agent, rank }] : [];
+    }).sort((a, b) => a.rank - b.rank)[0]?.agent;
   }
   if (!dispatch.length && request.legacyLead) return activeAgent(request.legacyLead);
 }

@@ -1,5 +1,5 @@
 name: "Extension proposal · 插件或连接器提案"
-description: "提出新的 Agent、IM、模型、Worker、资料源或场景扩展"
+description: "提出新的 Agent、模型、Worker、资料源或场景扩展"
 title: "[Extension]: "
 labels: ["extension"]
 body:
@@ -7,7 +7,7 @@ body:
     id: target
     attributes:
       label: 要接入的系统或能力
-      placeholder: "例如：飞书文档、内部模型网关、远程 macOS Worker"
+      placeholder: "例如：文档解析器、内部模型网关、远程 macOS Worker"
     validations:
       required: true
   - type: dropdown
@@ -15,7 +15,7 @@ body:
     attributes:
       label: 扩展类型
       options:
-        - IM 或消息渠道
+        - 移动工作台
         - Agent 或执行端
         - 模型服务
         - 资料或知识源

@@ -1,5 +1,7 @@
 # Contractor · 系统架构与功能复核
 
+> 此文记录当时版本的测试与评估。现行账号、消息与部署方式见[移动工作台](MOBILE.md)。
+
 后续版本已接入项目仓库同步状态、部署验收页面和积分管理页面。部署结构与新一轮证据见 [按项目组织的架构](WORKBENCH-PROJECT-ARCHITECTURE.md)。本报告保留该批修复前的核对记录。
 
 2026-11-17。现有测试工作台后端版本 `baef89509f93678b`，该版本清单的 70 个源码文件与当前工作区一致。系统已覆盖从项目、委托、执行到验收和知识回用的主要业务链。当前最明显的断点在 GitHub 实时连接、部署验收页面和积分管理页面。飞书入口、知识索引与积分账本已运行，外发通知目前处于暂停状态。
@@ -143,6 +145,6 @@ flowchart TD
 
 本次重跑 85 项测试，84 通过，1 项 Linux 专属项在 macOS 跳过。类型检查、差异检查和前端构建通过。对当前运行服务做了健康、匿名工单拒绝、内部成员知识检索、图谱、积分状态及原交付证据的只读复核。外部 GitHub 探测失败已单列。其他外部闭环沿用相应历史记录。
 
-代码入口：[认证](../src/console-auth.ts) · [飞书收件箱](../src/workbench/feishu-inbox.ts) · [知识索引](../src/workbench/octop_index.py) · [服务状态](../src/workbench/server.ts) · [积分账本](../src/workbench/token-points.ts) · [验收表单](../workbench/src/work.tsx)。
+代码入口：[认证](../src/console-auth.ts) · 旧版 飞书收件箱 · [知识索引](../src/workbench/octop_index.py) · [服务状态](../src/workbench/server.ts) · [积分账本](../src/workbench/token-points.ts) · [验收表单](../workbench/src/work.tsx)。
 
 历史证据：[现有工作台切换](TEST-WORKBENCH-CUTOVER-2026-11-17.md) · [积分实跑](POINTS-CONTROL-2026-11-17.md) · [跨主机执行与来源接入](BACKEND-COMPLETION-2026-11-16.md)。

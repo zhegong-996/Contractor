@@ -2,7 +2,6 @@ import { useInfiniteQuery, useQuery } from '@tanstack/react-query';
 import type { Collaboration } from '../../src/workbench/collaboration.ts';
 import type { TicketListFilters } from '../../src/workbench/ticket-list-state.ts';
 import type { permissionAdmin } from '../../src/workbench/permission-admin.ts';
-import type { IMLogin } from '../../src/workbench/im-login.ts';
 
 export type Overview = ReturnType<Collaboration['overview']>;
 export type Project = Overview['projects'][number];
@@ -21,7 +20,6 @@ export type ReadableKnowledge = Extract<Knowledge, { body: string }>;
 export type Snapshot = ReturnType<Collaboration['executionSnapshot']>;
 export type Usage = ReturnType<Collaboration['projectUsage']>;
 export type Channels = ReturnType<Collaboration['channelView']>;
-export type Discussion = ReturnType<Collaboration['discussionView']>;
 export type Imported = Awaited<ReturnType<Collaboration['importKnowledge']>>;
 export type StartResult = ReturnType<Collaboration['start']>;
 export type DispatchReadiness = Awaited<ReturnType<Collaboration['dispatchReadiness']>>;
@@ -39,17 +37,12 @@ export type ProjectAccess = ReturnType<Collaboration['projectAccess']>;
 export type ProjectRouting = ReturnType<Collaboration['projectRouting']>;
 export type ModelService = Awaited<ReturnType<Collaboration['modelServices']>>[number];
 export type FigmaSourceStatus = ReturnType<Collaboration['figmaSourceStatus']>[number];
-export type ProjectChannels = { feishuReady: boolean;
-  im: (ReturnType<Collaboration['projectChannels']>[number] & { ready: boolean })[];
-  feishuHistory: ReturnType<Collaboration['feishuSourceStatus']>;
-  feishuTopics: ReturnType<Collaboration['projectFeishuTopics']>; feishuReply: boolean; imTopics: ReturnType<Collaboration['projectIMTopics']> };
 export type TopicContacts = ReturnType<Collaboration['topicContacts']>;
 export type ProjectKnowledgeAccess = ReturnType<Collaboration['projectKnowledgeAccess']>;
 export type PlatformMembers = ReturnType<ReturnType<typeof permissionAdmin>['list']>;
 export type PlatformAudit = ReturnType<ReturnType<typeof permissionAdmin>['changes']>;
 export type PersonalProfile = ReturnType<Collaboration['profiles']['own']>;
-export type LoginPolicy = ReturnType<IMLogin['view']>;
-export type Session = { signedIn: boolean; recoveryUrl?: string; imLogin?: ReturnType<IMLogin['browser']>;
+export type Session = { signedIn: boolean; actor?: string;
   org?: { id: string; name: string } | null };
 export type { GitHubConnection } from '../../src/workbench/github-intake.ts';
 export type MemoryRow = ReturnType<Collaboration['memoryHome']>[number];
@@ -65,11 +58,12 @@ export const mayKeepStale = (error: Error | null) => error instanceof ApiError ?
 
 const wait = (ms: number, signal?: AbortSignal | null) => new Promise<void>((resolve, reject) => {
   if (signal?.aborted) return reject(new DOMException('Aborted', 'AbortError'));
-  const timer = globalThis.setTimeout(resolve, ms);
-  signal?.addEventListener('abort', () => {
+  const timer = globalThis.setTimeout(() => { signal?.removeEventListener('abort', stop); resolve(); }, ms);
+  function stop() {
     globalThis.clearTimeout(timer);
     reject(new DOMException('Aborted', 'AbortError'));
-  }, { once: true });
+  }
+  signal?.addEventListener('abort', stop, { once: true });
 });
 
 function networkError(error: unknown) {
@@ -80,10 +74,12 @@ function requestTimeoutError(ms: number) {
   return new DOMException(`Request timed out after ${ms} ms`, 'TimeoutError');
 }
 
-async function fetchAttempt(
+type Attempt<T> = (input: RequestInfo | URL, init: RequestInit) => Promise<T>;
+
+async function fetchAttempt<T>(
   input: RequestInfo | URL,
   init: RequestInit,
-  fetcher: typeof fetch,
+  fetcher: Attempt<T>,
   timeoutMs: number,
 ) {
   if (init.signal?.aborted) throw new DOMException('Aborted', 'AbortError');
@@ -91,12 +87,12 @@ async function fetchAttempt(
   const controller = new AbortController();
   let timer: ReturnType<typeof globalThis.setTimeout> | undefined;
   let abortFromCaller: (() => void) | undefined;
-  const pending: Promise<Response>[] = [
+  const pending: Promise<T>[] = [
     fetcher(input, { ...init, signal: controller.signal }),
   ];
 
   if (init.signal) {
-    pending.push(new Promise<Response>((_, reject) => {
+    pending.push(new Promise<T>((_, reject) => {
       abortFromCaller = () => {
         controller.abort(init.signal?.reason);
         reject(new DOMException('Aborted', 'AbortError'));
@@ -106,7 +102,7 @@ async function fetchAttempt(
   }
 
   if (timeoutMs > 0) {
-    pending.push(new Promise<Response>((_, reject) => {
+    pending.push(new Promise<T>((_, reject) => {
       timer = globalThis.setTimeout(() => {
         controller.abort();
         reject(requestTimeoutError(timeoutMs));
@@ -122,11 +118,11 @@ async function fetchAttempt(
   }
 }
 
-export async function fetchWithNetworkRetry(
+export async function fetchWithNetworkRetry<T extends { status: number }>(
   input: RequestInfo | URL,
   init: RequestInit,
   retries: number,
-  fetcher: typeof fetch = fetch,
+  fetcher: Attempt<T>,
   sleeper: (ms: number, signal?: AbortSignal | null) => Promise<void> = wait,
   timeoutMs = 0,
 ) {
@@ -143,30 +139,106 @@ export async function fetchWithNetworkRetry(
 }
 
 export const safelyRepeatableRequest = (route: string, data: unknown) =>
-  data === undefined || route === 'login'
+  data === undefined || route === 'login' || /^project\/[\w-]+\/dispatch-context$/.test(route)
   || !!data && typeof data === 'object' && typeof (data as { nonce?: unknown }).nonce === 'string';
 
+let currentActor: string | undefined;
+
+export function receiptRoute(route: string, data: unknown) {
+  if (!data || typeof data !== 'object') return;
+  const { project, nonce, topic, ticket, knowledge, revision, receiptId } = data as Record<string, unknown>;
+  // An acceptance is never replayed. The confirmation checks the same click by the same reviewer, on the same version.
+  if (/^ticket\/[\w-]+\/accept$/.test(route) && typeof receiptId === 'string' && /^[\da-f-]{36}$/i.test(receiptId)
+    && typeof revision === 'string' && /^[a-f0-9]{64}$/.test(revision)) {
+    return route.replace(/\/accept$/, '/acceptance-receipt?') + new URLSearchParams({ revision, receiptId });
+  }
+  if (typeof nonce !== 'string' || !/^[\da-f-]{36}$/i.test(nonce) || knowledge) return;
+  const match = /^project\/([\w-]+)\/(messages|consult)$/.exec(route);
+  const id = match?.[1] ?? (route === 'ticket' && typeof project === 'string' ? project : undefined);
+  if (!id || !/^[\w-]+$/.test(id)) return;
+  const params = new URLSearchParams({ kind: match?.[2] ?? 'ticket', nonce });
+  if (match && typeof topic === 'string') params.set('topic', topic);
+  if (match && typeof ticket === 'string') params.set('ticket', ticket);
+  return 'project/' + id + '/submission-status?' + params;
+}
+
+function expireSession() {
+  currentActor = undefined;
+  if (typeof window !== 'undefined') window.dispatchEvent(new Event('contractor-session-expired'));
+}
+
+function operationName(route: string) {
+  if (route === 'login' || route === 'account/activate') return '登录';
+  if (route === 'ticket') return '委托';
+  if (route.endsWith('/messages')) return '消息';
+  if (route.endsWith('/consult')) return '咨询';
+  if (route.endsWith('/accept')) return '验收';
+  if (route.endsWith('/revise')) return '修改要求';
+  if (/access|approval/.test(route)) return '授权';
+  return '操作';
+}
+
 export async function api<T = { ok: boolean }>(route: string, data?: unknown, signal?: AbortSignal): Promise<T> {
+  const read = data === undefined || route.endsWith('/dispatch-context');
   const repeatable = safelyRepeatableRequest(route, data);
-  const response = await fetchWithNetworkRetry('/api/' + route, {
-    signal,
-    cache: 'no-store',
-    ...(data === undefined ? {} : {
-      method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(data),
-    }),
-  }, repeatable ? 2 : 0, fetch, wait, repeatable ? 6000 : 0);
-  if (response.status === 401 && route !== 'login') window.dispatchEvent(new Event('contractor-session-expired'));
-  const payload = await response.json().catch(error => {
-    if (signal?.aborted) throw error;
-    return undefined;
-  });
-  if (!response.ok) {
-    throw new ApiError(typeof payload?.error === 'string' ? payload.error : '暂时无法读取工作台，请重试。', response.status);
+  const check = receiptRoute(route, data);
+  const login = route === 'login' || route === 'account/activate';
+  const actor = !login && currentActor;
+  if (!read && typeof navigator !== 'undefined' && navigator.onLine === false)
+    throw new ApiError('网络已断开，' + operationName(route) + '未发出。请联网后再提交。', 503);
+  try {
+    const response = await fetchWithNetworkRetry('/api/' + route, {
+      signal, cache: 'no-store',
+      headers: { ...(data !== undefined && { 'content-type': 'application/json' }), ...(actor && { 'x-contractor-actor': actor }) },
+      ...(data === undefined ? {} : { method: 'POST', body: JSON.stringify(data) }),
+    }, repeatable && !check ? 2 : 0, async (url, init) => {
+      // fetch() resolves at headers. A disconnected or stalled JSON body is still an incomplete operation.
+      const result = await fetch(url, init);
+      const payload = await result.json().catch(error => {
+        if (init.signal?.aborted || networkError(error)) throw error;
+        return undefined;
+      });
+      return { status: result.status, ok: result.ok, payload };
+    }, wait, repeatable ? 6000 : 60_000);
+    if (actor && currentActor !== actor) throw new DOMException('Aborted', 'AbortError');
+    const { payload } = response;
+    if (response.status === 401 && !login) expireSession();
+    if (!response.ok) {
+      throw new ApiError(typeof payload?.error === 'string' ? payload.error : read
+        ? '暂时无法读取工作台，请重试。' : '操作未获确认，请刷新核对。', response.status);
+    }
+    if (payload === undefined || (route === 'session' && typeof payload?.signedIn !== 'boolean'))
+      throw new ApiError(read ? '未收到完整的工作台数据，请重试。' : '未收到操作回执，请刷新核对结果。', 502);
+    if (typeof window !== 'undefined') {
+      if (route === 'session' && actor && payload.actor !== actor) {
+        expireSession();
+        return { ...payload, actor: undefined, signedIn: false } as T;
+      }
+      if (route === 'session' || login) currentActor = login ? payload.username : payload.actor;
+      if (route === 'logout') currentActor = undefined;
+    }
+    return payload as T;
+  } catch (error) {
+    if (signal?.aborted || (error instanceof DOMException && error.name === 'AbortError')) throw error;
+    if (actor && currentActor !== actor) throw new DOMException('Aborted', 'AbortError');
+    const transport = networkError(error) || error instanceof DOMException && error.name === 'TimeoutError';
+    if (!(transport || error instanceof ApiError && [408, 502, 503, 504].includes(error.status))) throw error;
+    if (read) {
+      if (!transport) throw error;
+      throw new ApiError('连接暂时中断，页面未能更新。请联网后重新加载。', 503);
+    }
+    if (check && (typeof navigator === 'undefined' || navigator.onLine !== false)) {
+      try {
+        const { receipt } = await api<{ receipt: T | null }>(check, undefined, signal);
+        if (receipt) return receipt;
+      } catch (lookup) {
+        if (signal?.aborted || lookup instanceof ApiError && lookup.status < 500) throw lookup;
+      }
+    }
+    const status = error instanceof ApiError ? error.status : 503;
+    throw new ApiError(operationName(route) + '结果尚未确认。' + (login ? '请重新打开工作台核对登录状态。'
+      : check ? '请联网后查看原记录，未确认前请勿重复提交。' : '请先刷新核对原记录，系统不会自动重提。'), status);
   }
-  if (payload === undefined || (route === 'session' && typeof payload?.signedIn !== 'boolean')) {
-    throw new ApiError(data === undefined ? '未收到完整的工作台数据，请重试。' : '未收到操作回执，请刷新核对结果。', 502);
-  }
-  return payload as T;
 }
 
 export function useData<T>(route: string, interval?: number) {

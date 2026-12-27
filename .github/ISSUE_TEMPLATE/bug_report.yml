@@ -58,7 +58,7 @@ body:
         - Router、Agent 或 Worker
         - 交付、CI 或验收
         - 知识、资料或记忆
-        - IM 或插件
+        - 移动端或插件
         - 前端或 API
         - 其他
     validations:

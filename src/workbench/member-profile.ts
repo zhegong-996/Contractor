@@ -21,7 +21,7 @@ type SavedProfile = {
   preset: AvatarPreset | null;
   photo_id: string | null;
 };
-type Identity = Pick<ConsoleAccount, 'username' | 'displayName' | 'imProfile'>;
+type Identity = Pick<ConsoleAccount, 'username' | 'displayName'>;
 type MemberProfile = { displayName?: string; avatar?: MemberAvatar; bio?: string };
 
 function uploadedPng(image: string) {
@@ -42,20 +42,18 @@ export function openMemberProfiles(db: DatabaseSync) {
   const find = db.prepare('SELECT display_name,bio,preset,photo_id FROM workbench_member_profile WHERE username=?');
   const read = (username: string) => find.get(username) as SavedProfile | undefined;
   const getPhoto = db.prepare('SELECT photo FROM workbench_member_profile WHERE username=? AND photo_id=?');
-  const syncedAvatar = (account: Identity): MemberAvatar | undefined =>
-    account.imProfile?.avatar ? { kind: 'image', src: account.imProfile.avatar } : undefined;
   function view(account: Identity | undefined, saved = account && read(account.username)): MemberProfile {
     if (!account) return {};
     const avatar: MemberAvatar | undefined = saved?.preset ? { kind: 'preset', id: saved.preset }
       : saved?.photo_id ? { kind: 'image', src: '/api/member-avatar/' + encodeURIComponent(account.username) + '/' + saved.photo_id }
-        : syncedAvatar(account);
+        : undefined;
     return { displayName: saved?.display_name || account.displayName, avatar, bio: saved?.bio || undefined };
   }
   function own(account: Identity) {
     const saved = read(account.username);
     return {
       username: account.username, ...view(account, saved), customName: saved?.display_name ?? '',
-      syncedName: account.displayName, syncedAvatar: syncedAvatar(account), syncProvider: account.imProfile?.provider,
+      defaultName: account.displayName,
       avatarChoice: saved?.preset ? { kind: 'preset' as const, id: saved.preset }
         : saved?.photo_id ? { kind: 'upload' as const } : { kind: 'auto' as const },
     };

@@ -5,11 +5,12 @@ import path from 'node:path';
 import { trackWorkerProcesses, workerStopped } from '../worker-process.ts';
 import { codexAttemptUsage, commandAdapter } from './cli.ts';
 import type { Adapter, Job, Reading, Result, Turn, Usage, WorkerEntry, WorkerFactory } from './protocol.ts';
-import { parseResult } from './protocol.ts';
+import { parseResult, workResultType } from './protocol.ts';
 
 type Entry = WorkerEntry & {
   session: string; launchedAt?: number; stopping?: number; stopReason?: 'cancelled' | 'timeout';
   told?: string; result?: Result; usageBaseline?: Usage; driver: 'contractor';
+  sendFailures?: number; retryAfter?: number;
 };
 const fixedShell = `umask 077
 out=$1
@@ -53,7 +54,7 @@ function promptFor(job: Job, context: string) {
     + '"events":[{"id":"稳定标识","type":"成果类型","detail":"完整正文"}]}'].filter(Boolean).join('\n\n');
 }
 
-export function report(reading: Reading, reason?: Entry['stopReason']): Result {
+export function report(reading: Reading, reason?: Entry['stopReason'], adapter?: string): Result {
   const evidence = { ...(reading.session && { session: reading.session }),
     ...(reading.usage && { usage: reading.usage }), ...(reading.retryable === false && { retryable: false }),
     ...(reading.notLaunched && { notLaunched: true }) };
@@ -70,6 +71,12 @@ export function report(reading: Reading, reason?: Entry['stopReason']): Result {
     if (blocks.length > 1 || !payload || typeof payload !== 'object' || Array.isArray(payload)
       || Object.keys(payload).some(key => !['ask', 'notice', 'resolve', 'later', 'events'].includes(key))
       || !blocks.length && /^\s*```(?:agent-autoloop|contractor)/m.test(reading.text)) throw new Error('回执格式不一致');
+    // An offline checker may print plain Markdown. Keep every line in the same
+    // restricted result channel as a structured receipt, never in the status.
+    if ((adapter === 'contractor-container' || adapter === 'command') && !blocks.length && outcome === 'done') {
+      return parseResult({ outcome, summary: adapter === 'command' ? '已提交核对成果' : '容器已提交核对成果', ...evidence,
+        events: [{ id: 'work-result', type: workResultType, detail: reading.text.trim() }] });
+    }
     return parseResult({ ...payload, outcome, ...(outcome === 'failed' ? { error: first?.[2] || summary } : { summary: first?.[2] || summary }), ...evidence });
   } catch {
     return { outcome: 'done', summary: '执行回执需要人工核对', ...evidence, ask: [{ key: 'receipt-review',
@@ -96,6 +103,7 @@ async function adapterFor(job: Job, claudeProvider?: string): Promise<Adapter> {
       if (!process.env.NODE_TEST_CONTEXT) throw new Error('命令执行端仅用于隔离测试');
       return commandAdapter;
     case 'contractor-isolated': return (await import('./codex.ts')).default;
+    case 'contractor-container': return (await import('../container-worker.ts')).containerAdapter;
     case 'contractor-acp': return (await import('../acp-worker.ts')).acpWorker;
     case 'contractor-octop': return (await import('../octop-adapter.ts')).default;
     case 'cursor':
@@ -109,7 +117,7 @@ async function adapterFor(job: Job, claudeProvider?: string): Promise<Adapter> {
 }
 
 export function workerFactory(home: string, claudeProvider?: string): WorkerFactory {
-  return ({ hub, log = () => {} }) => {
+  return ({ hub, capacity = 1, log = () => {} }) => {
     const directory = path.join(home, 'worker', 'runs');
     const save = (entry: Entry) => persisted(file(entry, 'entry.json'), entry);
     function entries() {
@@ -148,6 +156,9 @@ export function workerFactory(home: string, claudeProvider?: string): WorkerFact
         }
         const argv = adapter.command(turn);
         if (!argv.length || !existsSync(turn.cwd)) throw new Error('执行配置或工作目录不存在');
+        const env = job.agent.use === 'contractor-container'
+          ? (await import('../container-worker.ts')).containerEnvironment()
+          : environment(contextFile, job.agent.use === 'contractor-remote-claude');
         // A persisted launch intent without an exit proof is held for recovery. Never spawn that intent a second time.
         writeFileSync(file(entry, 'command-1.sh'), '', { mode: 0o600, flag: 'wx' });
         entry.turn = 1;
@@ -155,7 +166,7 @@ export function workerFactory(home: string, claudeProvider?: string): WorkerFact
         save(entry);
         const mark = 'contractor-run:' + entry.run + ':' + entry.attempt + ':' + entry.turn;
         const child = spawn('/bin/sh', ['-c', fixedShell, mark, file(entry, 'stdout-1.log'), file(entry, 'stderr-1.log'),
-          file(entry, 'exit-1'), file(entry, 'pid-1'), ...argv], { cwd: turn.cwd, env: environment(contextFile, job.agent.use === 'contractor-remote-claude'), detached: true, stdio: 'ignore' });
+          file(entry, 'exit-1'), file(entry, 'pid-1'), ...argv], { cwd: turn.cwd, env, detached: true, stdio: 'ignore' });
         child.on('error', () => {
           if (!entry.pid) { entry.turn = 0; entry.result = { outcome: 'failed', error: '执行进程启动失败' }; save(entry); }
         });
@@ -211,13 +222,17 @@ export function workerFactory(home: string, claudeProvider?: string): WorkerFact
             return;
           }
         }
-        result = report(reading, entry.stopReason);
+        result = report(reading, entry.stopReason, entry.job.agent.use);
       } catch {
         result = report({ error: 'CLI 回执文件不可读' }, entry.stopReason);
       }
       if (entry.stopReason && !existsSync(exit)) {
         // The cancellation branch may have interrupted stdout. Wait for the tree to stop before freezing the receipt.
         if (!workerStopped(entry.run, entry.attempt, entry.token, home, result)) return;
+      }
+      if (entry.job.agent.use === 'contractor-container') {
+        const { containerStopped } = await import('../container-worker.ts');
+        if (!await containerStopped(entry.job, !!entry.stopReason || result.outcome === 'failed')) return;
       }
       entry.result = result;
       save(entry);
@@ -241,7 +256,7 @@ export function workerFactory(home: string, claudeProvider?: string): WorkerFact
         const active = entries();
         for (const entry of active) await inspect(entry, false);
         for (const entry of active) {
-          if (!entry.result || !workerStopped(entry.run, entry.attempt, entry.token, home)) continue;
+          if (!entry.result || (entry.retryAfter ?? 0) > Date.now() || !workerStopped(entry.run, entry.attempt, entry.token, home)) continue;
           try {
             if (entry.result.session && entry.result.session !== entry.told) {
               // The signed result is authoritative if started acknowledgement was lost or the run has already settled.
@@ -252,7 +267,11 @@ export function workerFactory(home: string, claudeProvider?: string): WorkerFact
             }
             await hub.result(entry.run, entry.token, entry.result);
           } catch {
-            log('run ' + entry.run + ": couldn't hand in the result");
+            // Keep the exact signed receipt on disk and heartbeat the lease during transport failures.
+            entry.sendFailures = (entry.sendFailures ?? 0) + 1;
+            entry.retryAfter = Date.now() + Math.min(30_000, 500 * 2 ** Math.min(6, entry.sendFailures - 1));
+            save(entry);
+            if (entry.sendFailures === 1 || entry.sendFailures % 10 === 0) log('run ' + entry.run + ": couldn't hand in the result");
             continue;
           }
           unlinkSync(file(entry, 'entry.json'));
@@ -260,10 +279,10 @@ export function workerFactory(home: string, claudeProvider?: string): WorkerFact
         }
         const current = entries();
         try {
-          const reply = await hub.work({ claim: openClaim(), running: current.map(entry => entry.run), wait: 0, capacity: !current.length });
+          const reply = await hub.work({ claim: openClaim(), running: current.map(entry => entry.run), wait: 0, capacity: current.length < capacity });
           for (const entry of current.filter(entry => reply.cancel?.includes(entry.run))) await inspect(entry, true);
           if (reply.job) {
-            if (current.length) throw new Error('执行端容量不足');
+            if (current.length >= capacity || current.some(item => item.run === reply.job!.run)) throw new Error('执行端容量不足');
             await launch(reply.job);
             unlinkSync(requestFile);
           }

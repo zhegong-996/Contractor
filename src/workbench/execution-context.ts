@@ -1,5 +1,5 @@
 import { key, type Ticket, type Trigger } from '../../upstream/superagent/src/core/index.ts';
-import type { Job } from './execution/protocol.ts';
+import { workResultType, type Job } from './execution/protocol.ts';
 import { consultationReplyType } from './channel-links.ts';
 import type { Agent } from './config.ts';
 import type { Development, developmentChanges } from './development.ts';
@@ -34,7 +34,7 @@ const consultationPrompt = [
   '将完整正文放在 detail 内，用 JSON 字符串保留换行。回执外的第一行只写「咨询已回复」，作为执行状态。',
 ].join('\n');
 
-export const workResultType = 'contractor.work-result';
+export { workResultType };
 
 const workResultPrompt = [
   '最后一条答复的首行只写简短摘要。在末尾的 agent-autoloop JSON 回执中放入一条完整成果事件：',
@@ -126,7 +126,7 @@ export function executionPrompt(input: { agent: Pick<Agent, 'engine' | 'skill'>;
       '\n以下专业说明仅在与上述答复要求兼容时使用：\n' + agent.skill + skillText +
       (continuation ? '\n本轮补充：' + continuation.reason : '')
     : consultation ? consultationPrompt + scoped + (continuation ? '\n本轮补充：' + continuation.reason : '')
-    : '先只读打开本轮上下文文件，读取 events 中的 task.request 原始委托、已确认补充和授权资料，再回答或执行。task.topic-basis 是人工确认的主题依据，task.topic-history 是供核对的讨论历史。未读取资料不能断言没有具体任务。\n'
+    : '先只读打开本轮上下文文件，读取 events 中的 task.request 原始委托、已确认补充和授权资料，再回答或执行。task.topic-basis 是人工确认的主题依据，task.topic-history 是供核对的讨论历史。若含 task.child-results，逐项读取 body、验收版本和引用。summary 仅供定位，附件索引不能当作已查看的附件。汇总时保留差异和未验证项。未读取资料不能断言没有具体任务。\n'
     + agent.skill + skillText + scoped + (continuation ? (development
       ? '\n原始需求仅用于理解背景。本版已确认范围优先，请按以下范围在现有代码上修改：\n'
       : '\n继续完成 task.request 中的原始只读委托，结合本轮补充；恢复原因不替代原需求，不得修改代码：\n') + continuation.reason : '')

@@ -8,7 +8,7 @@ import { credential, digest } from '../../upstream/autoloop/kernel/credentials.t
 import { acquireStateLease, stateLeasePath } from './state-lease.ts';
 
 const common = ['orchestrator.sqlite', 'console/accounts.json', 'workbench.json', 'secrets.json'];
-const optional = ['assistant-deepseek.private.json', 'console/rbac_policy.csv', 'console/console-audit.jsonl', 'devices/host.key', 'feishu-ingress/inbox.sqlite'];
+const optional = ['assistant-deepseek.private.json', 'console/rbac_policy.csv', 'console/console-audit.jsonl', 'devices/host.key'];
 const autoLoop = 'autoloop/hub.db';
 const autoLoopKey = 'autoloop/master.key';
 const contractor = 'dispatch/hub.sqlite';
@@ -120,14 +120,7 @@ export async function withStoppedState<T>(source: string, action: () => Promise<
   await regular(source, path.basename(stateLeasePath(source, 'workbench')));
   const release = acquireStateLease(source, 'workbench');
   try {
-    const inbox = await regular(source, 'feishu-ingress/inbox.sqlite', false);
-    const config = JSON.parse(await readFile((await regular(source, 'workbench.json'))!, 'utf8'));
-    if (inbox && config.feishu?.separateIngress)
-      await regular(source, path.basename(stateLeasePath(source, 'feishu-ingress')));
-    const stopIngress = acquireStateLease(source, 'feishu-ingress');
-    try {
-      return await action();
-    } finally { stopIngress(); }
+    return await action();
   } finally { release(); }
 }
 

@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 760" role="img" aria-labelledby="title desc">
   <title id="title">Contractor 架构：输入、业务核心、执行与输出</title>
-  <desc id="desc">IM、Web、GitHub、Figma 和文档进入统一入口，经项目权限与路由后交给 Agent 和 Worker，执行成果经过交付证据和人工验收，再进入知识库并被下一项任务复用。</desc>
+  <desc id="desc">移动端、桌面端、GitHub、Figma 和文档进入统一入口，经项目权限与路由后交给 Agent 和 Worker，执行成果经过交付证据和人工验收，再进入知识库并被下一项任务复用。</desc>
   <defs>
     <style>
       svg{--bg:#f6f9fe;--ink:#17243b;--muted:#60728a;--line:#cfdbeb;--panel:#edf4fc;--card:#fff;--accent:#2676e8;--accent-soft:#e8f1ff;--navy:#173454;--green:#16866f;--green-soft:#e6f6f1;--amber:#c77710;--amber-soft:#fff4df}
@@ -51,9 +51,9 @@
   <rect class="card" x="62" y="202" width="216" height="104" rx="14"/>
   <circle class="badge" cx="86" cy="228" r="13"/>
   <text x="86" y="233" text-anchor="middle" class="num">1</text>
-  <text x="108" y="234" class="h">IM 与工作台</text>
-  <text x="82" y="264" class="body">飞书 · 钉钉 · 企业微信</text>
-  <text x="82" y="287" class="small">保留群、话题、消息和发送人</text>
+  <text x="108" y="234" class="h">移动工作台</text>
+  <text x="82" y="264" class="body">待办 · 会话 · 任务</text>
+  <text x="82" y="287" class="small">手机与电脑共用同一份记录</text>
 
   <rect class="card" x="62" y="326" width="216" height="104" rx="14"/>
   <text x="82" y="357" class="h">研发与设计</text>
@@ -75,8 +75,8 @@
 
   <rect class="accent-card" x="350" y="202" width="462" height="92" rx="14"/>
   <text x="372" y="235" class="h">统一入口与持久入站</text>
-  <text x="372" y="263" class="body">校验 · 去重 · 身份绑定 · 归到原项目、主题和引用</text>
-  <text x="792" y="254" text-anchor="end" class="small">Gateway</text>
+  <text x="372" y="263" class="body">校验 · 去重 · 成员权限 · 归到原项目、主题和引用</text>
+  <text x="792" y="254" text-anchor="end" class="small">入口</text>
 
   <rect class="card" x="350" y="318" width="462" height="104" rx="14"/>
   <text x="372" y="351" class="h">项目业务核心</text>
@@ -106,7 +106,7 @@
 
   <rect class="amber-card" x="904" y="326" width="234" height="104" rx="14"/>
   <text x="924" y="357" class="h">有人工介入</text>
-  <text x="924" y="386" class="body">卡片回到原会话</text>
+  <text x="924" y="386" class="body">结果回到原会话</text>
   <text x="924" y="409" class="small">答完继续原工单，不重复派活</text>
 
   <rect class="green-card" x="904" y="450" width="234" height="112" rx="14"/>

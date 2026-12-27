@@ -1,13 +1,23 @@
 import { execFileSync } from 'node:child_process';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const files = execFileSync('git', ['ls-files', '-co', '--exclude-standard', '*.md'], {
-  cwd: root,
-  encoding: 'utf8',
-}).split('\n').filter(Boolean).sort();
+// An unpacked source archive has no .git and may sit inside a different Git checkout.
+function packagedDocs(directory) {
+  return readdirSync(directory, { withFileTypes: true }).flatMap(entry => {
+    const full = path.join(directory, entry.name);
+    if (entry.isDirectory() && !['.git', '.runtime', 'node_modules', 'dist', 'output', 'upstream'].includes(entry.name))
+      return packagedDocs(full);
+    return entry.isFile() && entry.name.endsWith('.md') ? [path.relative(root, full)] : [];
+  });
+}
+const files = (existsSync(path.join(root, '.git'))
+  ? execFileSync('git', ['ls-files', '-zco', '--exclude-standard', '*.md'], { cwd: root, encoding: 'utf8' })
+    .split('\0').filter(Boolean)
+  : packagedDocs(root)).sort();
+if (!files.includes('README.md')) throw new Error('发布目录缺少 README.md');
 const failures = [];
 let links = 0;
 

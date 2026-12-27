@@ -1,9 +1,9 @@
 import { createHash } from 'node:crypto';
 import { z } from 'zod';
-import { FeishuSources, sensitiveFeishuText } from '../feishu-sources.ts';
+import { sensitiveText } from './sensitive-text.ts';
 import { githubApi } from '../github.ts';
 import { digest, type SourceVersion } from './knowledge.ts';
-import { canonicalResourceId, feishuDocLocation, figmaNodeLocation, resourceView, type ProjectResource } from './project-resources.ts';
+import { canonicalResourceId, figmaNodeLocation, resourceView, type ProjectResource } from './project-resources.ts';
 import { FigmaSources } from './figma-source.ts';
 
 const maxChars = 12_000;
@@ -23,15 +23,6 @@ export function knowledgeSource(project: string, ref: ProjectResource, file?: st
   const resource = resourceView(project, ref).ref;
   const { owner, visibility, conditions } = settings;
   const scope = { owner, visibility };
-  if (settings.format === 'feishu-docx') {
-    const location = !file && feishuDocLocation(ref);
-    if (!location) return;
-    const { profile, appId, userOpenId } = settings;
-    const reference = { provider: 'feishu' as const, kind: 'docx' as const, profile, appId, userOpenId,
-      ...location, title: ref.label ?? '飞书项目资料', messageIds: [] };
-    return { resource, path: undefined, owner, visibility, conditions, title: reference.title,
-      authority: digest({ scope, resource, profile, appId, userOpenId, location }), reference };
-  }
   if (settings.format === 'figma-node') {
     const location = !file && figmaNodeLocation(ref);
     if (!location) return;
@@ -49,17 +40,12 @@ export function knowledgeSource(project: string, ref: ProjectResource, file?: st
 
 type Connection = NonNullable<ReturnType<typeof knowledgeSource>>;
 
-export async function readKnowledgeSource(connection: Connection, feishu: FeishuSources, github = githubApi, figma = new FigmaSources()) {
+export async function readKnowledgeSource(connection: Connection, github = githubApi, figma = new FigmaSources()) {
   let body: string;
   let url: string;
   let revision: string;
   let fingerprint: string;
-  if (connection.reference) {
-    const doc = await feishu.read(connection.reference);
-    ({ body, url, revision } = doc);
-    if (!/^\d+$/.test(revision)) throw new Error('飞书未返回有效的文档修订号');
-    fingerprint = doc.hash;
-  } else if (connection.figma) {
+  if (connection.figma) {
     ({ body, url, revision, fingerprint } = await figma.node(connection.figma));
   } else {
     const { repository, branch, path: file } = connection;
@@ -88,7 +74,7 @@ export async function readKnowledgeSource(connection: Connection, feishu: Feishu
     fingerprint = digest({ revision, blob: treeSha });
     url = 'https://github.com/' + repository + '/blob/' + revision + '/' + segments.map(encodeURIComponent).join('/');
   }
-  if (typeof body !== 'string' || !body.trim() || body.length > maxChars || body.includes('\0') || sensitiveFeishuText.test(body))
+  if (typeof body !== 'string' || !body.trim() || body.length > maxChars || body.includes('\0') || sensitiveText.test(body))
     throw new Error('资料为空、超过正文长度限制或包含需要排除的信息');
   const source: SourceVersion = { resource: connection.resource, path: connection.path, authority: connection.authority, revision, fingerprint, url };
   return { body, source };

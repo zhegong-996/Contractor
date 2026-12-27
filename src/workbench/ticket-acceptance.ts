@@ -20,10 +20,11 @@ type AcceptancePorts = {
   pendingDelegation: (id: string, version: number) => boolean;
   missingRequiredDelegation: (id: string, work: Work) => boolean;
   delegationResultsCurrent: (id: string, work: Work) => boolean;
-  approvalComplete: (work: Work, project: Project) => boolean;
+  approvalComplete: (work: Work, project: Project, revision: string) => boolean;
   readableOutput: (id: string, actor: string) => Output | undefined;
   pullTarget: (project: Project, url: string) => ProjectResource;
   inspectPull: typeof inspectPull;
+  reconcileObserved: (ticket: Ticket, current: Work, fresh: Awaited<ReturnType<typeof inspectPull>>) => Promise<void>;
   provenance: (ticket: Ticket, work: Work, project: Project, observed: Awaited<ReturnType<typeof inspectPull>>) => Promise<CommitProvenance[]>;
   verifyCodeDelivery: (ticket: Ticket, work: Work, evidence: DeliveryEvidence) => unknown;
   review: (work: Work, output: Output, evidence: DeliveryEvidence) => ReturnType<typeof templateReview>;
@@ -51,17 +52,18 @@ export function openTicketAcceptance(store: Pick<SuperAgentStore, 'atomic'>, hub
     readableOutput, pullTarget, inspectPull, provenance, verifyCodeDelivery, review, product, storeDeliveryVersion, recordCheckAttempts, saveWork,
     closeAcceptance, closeDeliveryIssues, manifestFor, knowledgeId, audit, stages, approvalComplete } = ports;
 
-  return async function accept(actor: string, id: string, revision: string, conditions: string, body: string, commit?: string, deployment?: DeploymentSelection) {
+  return async function accept(actor: string, id: string, revision: string, conditions: string, body: string, commit?: string, deployment?: DeploymentSelection, receiptId?: string) {
     const { ticket, work, project } = ticketFor(id, actor);
     if (work.consultation) throw new WorkbenchError('咨询已经回到主题讨论。', 409);
     if (!delegationAuthority(work)) throw new WorkbenchError('上游委托已失效，请重新确认验收范围。', 409);
-    if (!approvalComplete(work, project)) throw new WorkbenchError('请先完成本版的审批流程。', 409);
+    if (!approvalComplete(work, project, revision)) throw new WorkbenchError('请先完成本版的审批流程。', 409);
     if (acceptanceAssignee(work) !== actor || !mayStart(project, actor)) throw new WorkbenchError('由当前版本的验收人验收。', 403);
     if (!work.accepted && (pendingDelegation(id, work.version ?? 1) || missingRequiredDelegation(id, work) || !delegationResultsCurrent(id, work)))
       throw new WorkbenchError('必需子任务的验收结果尚未齐备或已失效。', 409);
     if (body && !conditions.trim()) throw new WorkbenchError('请填写这条结论的适用条件。');
     const output = requireValue(readableOutput(id, actor), '当前成果不可读取，请重新核对权限。', 409);
-    if (ticket.ended?.outcome !== 'completed' || output.revision !== revision) throw new WorkbenchError('请验收当前已生成的版本。', 409);
+    if (ticket.ended?.outcome !== 'completed' || output.revision !== revision || !output.text.trim()
+      || (output.version ?? 1) !== (work.version ?? 1)) throw new WorkbenchError('请验收当前已生成的版本。', 409);
     const verifyRepeat = (accepted: Work) => {
       if (commit !== undefined && commit !== accepted.accepted?.commit)
         throw new WorkbenchError('请求的提交与本版验收记录不一致。', 409);
@@ -100,12 +102,19 @@ export function openTicketAcceptance(store: Pick<SuperAgentStore, 'atomic'>, hub
         ports.recordConflict(current.ticket, current.work, { ...selected, mergeable: false });
       if (observed.mergeable === false || (observed.mergeable == null && ports.conflict(id, work.delivery)))
         throw new WorkbenchError('PR 合并冲突尚未确认解决，请更新后再验收。', 409);
-      if (observed.state === 'draft' || observed.state === 'closed' || observed.ci !== 'passed'
-        || observed.headSha !== commit || digest(selected ?? null) !== digest(work.delivery)
-        || work.delivery.headSha !== observed.headSha || observed.baseSha !== work.delivery.baseSha)
+      const stalePull = observed.state === 'draft' || observed.state === 'closed' || observed.ci !== 'passed'
+        || work.delivery.headSha !== observed.headSha || observed.baseSha !== work.delivery.baseSha;
+      const staleDeployment = required && (deploymentState(required, observed.headSha, observed.deployed) !== 'passed'
+        || digest(work.delivery.deployed ?? null) !== digest(observed.deployed ?? null));
+      // A fresh negative observation supersedes the old green light. A stale client alone must never change another revision.
+      const sameDelivery = !!selected && digest(selected) === digest(work.delivery);
+      if ((stalePull || staleDeployment) && sameDelivery && commit === selected.headSha && current.work.development
+        && !current.work.accepted && readableOutput(id, actor)?.revision === revision
+        && acceptanceAssignee(current.work) === actor && mayStart(current.project, actor))
+        await ports.reconcileObserved(current.ticket, current.work, fresh);
+      if (stalePull || observed.headSha !== commit || !sameDelivery)
         throw new WorkbenchError('PR 提交、基线或 CI 已变化，请更新交付版本后再验收。', 409);
-      if (required && (deploymentState(required, observed.headSha, observed.deployed) !== 'passed'
-        || digest(work.delivery.deployed ?? null) !== digest(observed.deployed ?? null)))
+      if (staleDeployment)
         throw new WorkbenchError('部署环境、版本或状态已变化，请更新交付证据后再验收。', 409);
       verified = { ...work.delivery, ...observed, commits: await provenance(ticket, work, project, fresh) };
       verifyCodeDelivery(ticket, work, verified);
@@ -115,7 +124,11 @@ export function openTicketAcceptance(store: Pick<SuperAgentStore, 'atomic'>, hub
     if (acceptanceAssignee(current) !== actor || !mayStart(check.project, actor))
       throw new WorkbenchError('由当前版本的验收人验收。', 403);
     if (current.accepted?.revision === revision) return verifyRepeat(current);
-    if (current.accepted || !delegationAuthority(current) || readableOutput(id, actor)?.revision !== revision
+    const readable = readableOutput(id, actor);
+    if (current.accepted || check.ticket.ended?.outcome !== 'completed' || !delegationAuthority(current)
+      || !approvalComplete(current, check.project, revision) || pendingDelegation(id, current.version ?? 1)
+      || missingRequiredDelegation(id, current) || !delegationResultsCurrent(id, current)
+      || readable?.revision !== revision || (readable.version ?? 1) !== (current.version ?? 1) || readable.text !== output.text
       || digest(current.delivery ?? null) !== digest(work.delivery ?? null)
       || digest(current.deliveryTemplate ?? null) !== digest(work.deliveryTemplate ?? null))
       throw new WorkbenchError('成果或交付版本已变化，请刷新。', 409);
@@ -133,9 +146,9 @@ export function openTicketAcceptance(store: Pick<SuperAgentStore, 'atomic'>, hub
         storeDeliveryVersion(id, verified);
         if (verified.repoId) recordCheckAttempts(id, { repoId: verified.repoId, pr: verified.pr }, attempts);
       }
-      saveWork(id, { ...current, ...(verified ? { delivery: verified } : {}), accepted: { actor, revision, at: new Date().toISOString(), ...(commit ? { commit } : {}) } });
+      saveWork(id, { ...current, ...(verified ? { delivery: verified } : {}), accepted: { actor, revision, at: new Date().toISOString(), ...(commit ? { commit } : {}), ...(receiptId && { receiptId }) } });
       iterations.record(id, { version: current.version ?? 1, revision, kind: 'accepted', actor, at: new Date().toISOString(),
-        ...(commit ? { commit } : {}), delivery: verified ?? current.delivery, template: current.deliveryTemplate,
+        ...(commit ? { commit } : {}), delivery: verified ?? current.delivery, template: current.deliveryTemplate, approvals: current.approvals,
         ...(productResult && { product: productResult, topic: current.topic }),
         stages: stages(check.ticket, current, output, productResult) });
       closeAcceptance(id);

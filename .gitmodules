@@ -4,9 +4,6 @@
 [submodule "upstream/autoloop"]
 	path = upstream/autoloop
 	url = https://github.com/KKKKhazix/agent-autoloop.git
-[submodule "upstream/octop-gateway"]
-	path = upstream/octop-gateway
-	url = https://github.com/TencentCloud/octop-gateway.git
 [submodule "upstream/octop-memory"]
 	path = upstream/octop-memory
 	url = https://github.com/TencentCloud/octop-memory.git

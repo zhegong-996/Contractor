@@ -40,7 +40,7 @@ test('固定 HTTPS 地址将浏览器确认和 Worker 协议转到各自端口',
   t.after(() => { if (child.exitCode === null) child.kill('SIGTERM'); });
   await Promise.race([once(child.stdout, 'data'), once(child, 'exit').then(() => assert.fail('反向代理提前退出'))]);
   const base = 'http://127.0.0.1:' + proxy.port;
-  const confirm = '/runner/connect/' + randomUUID() + '?im=linked';
+  const confirm = '/runner/connect/' + randomUUID() + '?step=linked';
   const browser = await fetch(base + confirm, { method: 'POST', headers: {
     'content-type': 'application/x-www-form-urlencoded', origin, cookie: 'session=fixture',
   }, body: 'action=approve' });
@@ -49,6 +49,12 @@ test('固定 HTTPS 地址将浏览器确认和 Worker 协议转到各自端口',
   assert.deepEqual(await fetch(base + capture, { headers: { cookie: 'session=fixture', range: 'bytes=0-511' } }).then(res => res.json()), {
     kind: 'workbench', path: capture, host: 'workbench.example.test', cookie: 'session=fixture', range: 'bytes=0-511',
   });
+  const mobileAssets = ['/manifest.webmanifest', '/contractor-192.png', '/contractor-512.png', '/sw.js'];
+  for (const path of mobileAssets) {
+    const result = await fetch(base + path);
+    assert.equal(result.status, 200);
+    assert.equal((await result.json()).path, path);
+  }
   const script = '/assets/index-abcdefgh.js';
   const packed = await fetch(base + script, { headers: { 'accept-encoding': 'br' } });
   assert.equal((await packed.json()).encoding, 'br');
@@ -61,5 +67,5 @@ test('固定 HTTPS 地址将浏览器确认和 Worker 协议转到各自端口',
   assert.equal((await fetch(base + protocol)).status, 404);
   assert.equal((await fetch(base + '/health')).status, 404);
   assert.equal((await fetch(base + '/api/runner/extra', { method: 'POST', headers, body: '{}' })).status, 404);
-  assert.deepEqual(received, ['workbench', 'workbench', 'workbench', 'runner']);
+  assert.deepEqual(received, ['workbench', 'workbench', ...mobileAssets.map(() => 'workbench'), 'workbench', 'runner']);
 });

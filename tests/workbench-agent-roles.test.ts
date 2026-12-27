@@ -103,7 +103,7 @@ test('Router、知识提炼与个人 Agent 分别装配提示词、技能和上�
       },
     } },
   });
-  const work = await openCollaboration(config, auth, undefined, undefined, undefined, plugins);
+  const work = await openCollaboration(config, auth, plugins);
   t.after(async () => { await work.close(); await rm(state, { recursive: true, force: true }); });
   async function wait<T>(read: () => T | undefined | null): Promise<T> {
     for (let i = 0; i < 95; i++) {

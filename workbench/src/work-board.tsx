@@ -40,7 +40,7 @@ function BoardCard({ ticket, home, workspace, mine, group, origin }: { ticket: T
     <div className="work-card-meta"><span title={ticket.id}>{short(ticket.id)}</span>
       {ticket.work.version && <span>第 {ticket.work.version} 版</span>}
       {group === 'status' && ticket.work.priority === 'urgent' && <span className="work-card-urgent"><CircleAlert size={13} />紧急</span>}
-      {(ticket.attention || workspace.needsYou.some(decision => decision.ticket === ticket.id)) && <span className="work-card-attention">待我处理</span>}
+      {(ticket.attention || workspace.needsYou.some(decision => decision.actionable && decision.ticket === ticket.id)) && <span className="work-card-attention">待我处理</span>}
     </div>
     <strong title={ticket.title}>{ticket.title}</strong>
     {(group === 'priority' || state.id === 'waiting') && <div className="work-card-status">
@@ -70,7 +70,7 @@ function BoardColumn({ label, tone, items, scrollKey, render, icon: Icon, drop }
 }) {
   const scroll = useSessionScroll(scrollKey);
   const [limit, setLimit] = useStored('board-limit:' + scrollKey, 30);
-  return <section className="work-column" data-drop-ready={!!drop || undefined} onDragOver={drop && (e => drop(e, false))} onDrop={drop && (e => drop(e, true))} data-tone={tone} aria-label={label + ' · ' + items.length + ' 张工单'}>
+  return <section className="work-column" data-empty={!items.length || undefined} data-drop-ready={!!drop || undefined} onDragOver={drop && (e => drop(e, false))} onDrop={drop && (e => drop(e, true))} data-tone={tone} aria-label={label + ' · ' + items.length + ' 张工单'}>
     <header className="work-column-header"><Icon className={'work-state-icon work-state-' + tone} size={17} aria-hidden="true" />
       <h2>{label}</h2><span className="work-column-count">{items.length}</span></header>
     <div className="work-column-items" {...scroll}>

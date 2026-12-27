@@ -3,9 +3,9 @@ const escape = (value: string) => value.replace(/[&<>"']/g, char =>
 
 type Choice = { project: string; projectTitle: string; agent: string; agentTitle: string; engine: string };
 type Connection = { name: string; approved: boolean; choices: Choice[]; worker?: boolean; engines?: string[] };
-type LoginOptions = { oauth?: { label: string; url: string }; password: boolean; workbench?: string; expired?: boolean };
+type LoginOptions = { workbench?: string; expired?: boolean };
 
-export function runnerConnectPage(cspNonce: string, view?: Connection, error?: string, login: LoginOptions = { password: true }) {
+export function runnerConnectPage(cspNonce: string, view?: Connection, error?: string, login: LoginOptions = {}) {
   const errorLine = error ? '<p role="alert">' + escape(error) + '</p>' : '';
   const choices = view?.choices ?? [];
   const projects = new Map<string, Choice[]>();
@@ -26,12 +26,8 @@ export function runnerConnectPage(cspNonce: string, view?: Connection, error?: s
   const passwordForm = '<form method="post"><input type="hidden" name="action" value="login">'
     + '<label>账号<input name="username" required autocomplete="username"></label>'
     + '<label>密码<input name="password" type="password" required autocomplete="current-password"></label><button>登录</button></form>';
-  const enterpriseLink = login.oauth ? '<p><a class="login-link" href="' + escape(login.oauth.url) + '">使用'
-    + escape(login.oauth.label) + '登录</a></p>' : '';
   const form = login.expired ? '' : !view
-    ? '<p>登录后确认是否连接这台设备。</p>' + enterpriseLink
-      + (login.password ? login.oauth ? '<details><summary>使用原账号口令</summary>' + passwordForm + '</details>' : passwordForm
-        : login.oauth ? '' : '<p>当前登录渠道暂不可用，请联系管理员。</p>')
+    ? '<p>登录后确认是否连接这台设备。</p>' + passwordForm
     : view.approved ? '<p role="status">' + (view.worker ? '设备上线后，在个人设置授权可接单的项目。'
       : '回到执行机等待上线，再从项目的「执行设备」查看。') + '</p>'
       + (login.workbench ? '<a class="login-link" href="' + escape(login.workbench + (view.worker ? '#/account?tab=workers' : '')) + '">返回工作台</a>' : '')

@@ -15,6 +15,8 @@ const rateKey = (rate: Pick<Rate, 'provider' | 'model'>) => JSON.stringify([rate
 const reservedPoints = (rate: Rate, tokensPerPoint: number) => Math.ceil(rate.reserveTokens * Math.round(rate.multiplier * 1000) / tokensPerPoint) / 1000;
 
 export function PlatformQuota({ mayViewModels }: { mayViewModels: boolean }) {
+  const execution = useData<{ paused: boolean; revision: number; unsettled: number }>('budget/execution', 4000);
+  const [confirm, setConfirm] = useState<typeof execution.data>();
   const policy = useData<PointPolicy>('budget/points-policy', 7000);
   const pools = useData<PointPool[]>('admin/point-budgets', 5000);
   const services = useData<ModelService[]>(mayViewModels ? 'admin/model-services' : '');
@@ -35,6 +37,21 @@ export function PlatformQuota({ mayViewModels }: { mayViewModels: boolean }) {
   };
   const refresh = stale && <div className="info-callout" role="status">积分策略已由其他人更新。请核对当前设置后重新编辑。</div>;
   return <>
+    {execution.error && <Failure error={execution.error} retry={() => void execution.refetch()} />}
+    {execution.data && <Section title="全平台执行" action={<Button size="sm" variant="outline" danger={!execution.data.paused}
+      onClick={() => setConfirm(execution.data)}>{execution.data.paused ? '恢复派工' : '暂停并请求停止'}</Button>}>
+      <div className="record-row"><Pill tone={execution.data.paused ? 'amber' : 'green'}>{execution.data.paused ? '已暂停新执行' : '允许执行'}</Pill>
+        <span>{execution.data.unsettled} 次调用等待回执</span></div>
+    </Section>}
+    {confirm && <SettingsDrawer title={confirm.paused ? '恢复全平台派工' : '暂停全平台执行'} close={() => setConfirm(undefined)}
+      submit={{ form: 'execution-control', label: confirm.paused ? '确认恢复' : '暂停并请求停止', danger: !confirm.paused }}>
+      <form id="execution-control" onSubmit={async event => {
+        event.preventDefault();
+        if (await run(() => api('budget/execution', { paused: !confirm.paused, revision: confirm.revision }), '执行策略已更新')) setConfirm(undefined);
+        await execution.refetch();
+      }}>{confirm.paused ? '保留的队列将继续派工。已取消的执行需回原单接续。' :
+        '暂停所有项目、个人助手和平台模型的新调用，保留排队任务。正在执行的 Worker 将收到停止请求。已发送给供应商的请求仍可能产生费用，请等回执结清。'}</form>
+    </SettingsDrawer>}
     {policy.error && <Failure error={policy.error} retry={() => void policy.refetch()} />}
     {!current && !policy.error && <Loading />}
     {current && <>
@@ -50,7 +67,8 @@ export function PlatformQuota({ mayViewModels }: { mayViewModels: boolean }) {
             <th scope="col">单轮预留</th><th scope="col">操作</th></tr></thead>
             <tbody>{current.rates.map(rate => <tr key={rateKey(rate)}>
               <th scope="row"><strong>{rate.model}</strong><small className="admin-cell-secondary">{providers[rate.provider] ?? rate.provider}</small></th>
-              <td><Pill tone="blue">{format.format(rate.multiplier)}×</Pill></td>
+              <td><Pill tone="blue">{format.format(rate.multiplier)}×</Pill>
+                {rate.exchange && <small className="admin-cell-secondary">1 {rate.exchange.from} = {rate.exchange.rate} {rate.exchange.to}</small>}</td>
               <td>{format.format(reservedPoints(rate, current.tokensPerPoint))} 分<small className="admin-cell-secondary">{format.format(rate.reserveTokens)} Token</small></td>
               <td><Button size="sm" variant="ghost" onClick={() => open({ kind: 'rate', rate })}>编辑倍率</Button></td>
             </tr>)}</tbody>
@@ -64,7 +82,7 @@ export function PlatformQuota({ mayViewModels }: { mayViewModels: boolean }) {
           <table className="workbench-table admin-data-table"><thead><tr><th scope="col">积分池</th><th scope="col">周期与上限</th>
             <th scope="col">已用 / 预留</th><th scope="col">可用</th><th scope="col">操作</th></tr></thead>
             <tbody>{shown.map(row => <tr key={row.kind + ':' + row.subject}>
-              <th scope="row">{row.label}<small className="admin-cell-secondary">{row.kind === 'platform' ? '平台额度' : '个人代办'}</small></th>
+              <th scope="row">{row.label}<small className="admin-cell-secondary">{row.kind === 'platform' ? '平台额度' : row.kind === 'member' ? '成员总额 · 跨项目' : '个人代办'}</small></th>
               <td>{row.limit === null ? '不限' : format.format(row.limit) + ' 分'}<small className="admin-cell-secondary">{row.period === 'day' ? '每日' : '每月'}</small></td>
               <td>{format.format(row.used)} / {format.format(row.reserved)} 分{row.incomplete > 0 && <small className="admin-cell-secondary">{row.incomplete} 轮用量待回报</small>}</td>
               <td>{row.remaining === null ? '不限' : format.format(row.remaining) + ' 分'}{current?.enabled && row.blocked && <div><Pill tone="amber">额度已用完</Pill></div>}</td>
@@ -119,13 +137,19 @@ function RateEditor({ base, close, stale, refresh, save, rate, services, remove 
   const [model, setModel] = useState(rate?.model ?? '');
   const [multiplier, setMultiplier] = useState(String(rate?.multiplier ?? 1));
   const [tokens, setTokens] = useState(String(rate?.reserveTokens ?? 30000));
-  const entry = { provider: provider.trim(), model: model.trim(), multiplier: Number(multiplier), reserveTokens: Number(tokens) };
+  const [exchange, setExchange] = useState(!!rate?.exchange);
+  const [from, setFrom] = useState(rate?.exchange?.from ?? '');
+  const [to, setTo] = useState(rate?.exchange?.to ?? '');
+  const [fx, setFx] = useState(String(rate?.exchange?.rate ?? ''));
+  const entry = { ...(exchange && { exchange: { from, to, rate: Number(fx) } }), provider: provider.trim(), model: model.trim(), multiplier: Number(multiplier), reserveTokens: Number(tokens) };
   const providerNames = [...new Set([...services.map(service => service.provider), ...base.rates.map(row => row.provider), ...Object.keys(providers)])];
   const modelNames = [...new Set([...(services.find(service => service.provider === entry.provider)?.availableModels ?? []),
     ...base.rates.filter(row => row.provider === entry.provider).map(row => row.model)])];
   const duplicate = base.rates.some(row => rateKey(row) === rateKey(entry) && (!rate || rateKey(rate) !== rateKey(row)));
-  const valid = !!entry.provider && !!entry.model && !duplicate && entry.multiplier >= 0.001 && entry.multiplier <= 100 && entry.reserveTokens > 0;
-  const same = !!rate && rateKey(rate) === rateKey(entry) && rate.multiplier === entry.multiplier && rate.reserveTokens === entry.reserveTokens;
+  const validExchange = !exchange || /^[A-Z]{3}$/.test(from) && /^[A-Z]{3}$/.test(to) && Number(fx) > 0 && Number(fx) <= 1_000_000
+    && (from !== to || Number(fx) === 1);
+  const valid = validExchange && !!entry.provider && !!entry.model && !duplicate && entry.multiplier >= 0.001 && entry.multiplier <= 100 && entry.reserveTokens > 0;
+  const same = !!rate && JSON.stringify(entry.exchange) === JSON.stringify(rate.exchange) && rateKey(rate) === rateKey(entry) && rate.multiplier === entry.multiplier && rate.reserveTokens === entry.reserveTokens;
   const submit = async (event: FormEvent) => {
     event.preventDefault();
     if (!valid || same) return;
@@ -145,6 +169,13 @@ function RateEditor({ base, close, stale, refresh, save, rate, services, remove 
       <div className="form-grid"><Field label="倍率（×）"><Input type="number" min={0.001} max={100} step={0.001} required value={multiplier}
         onChange={event => setMultiplier(event.target.value)} /></Field>
       <Field label="单轮预留 Token"><Input type="number" min={1} max={10000000} step={1} required value={tokens} onChange={event => setTokens(event.target.value)} /></Field></div>
+      <label><input type="checkbox" checked={exchange} onChange={e => setExchange(e.target.checked)} /> 按固定汇率折算回执费用</label>
+      {exchange && <div className="form-grid">
+        <Field label="回执币种"><Input required pattern="[A-Z]{3}" maxLength={3} placeholder="USD" value={from} onChange={e => setFrom(e.target.value.toUpperCase())} /></Field>
+        <Field label="目标币种"><Input required pattern="[A-Z]{3}" maxLength={3} placeholder="CNY" value={to} onChange={e => setTo(e.target.value.toUpperCase())} /></Field>
+        <Field label="每单位原币换算金额" hint="按接单时汇率记录，缺少报价时保留未知。"><Input required type="number" min="0.00000001" max="1000000" step="any" value={fx} onChange={e => setFx(e.target.value)} /></Field>
+      </div>}
+      {exchange && from === to && !!from && Number(fx) !== 1 && <p role="alert">同币种汇率应设为 1。</p>}
       {entry.reserveTokens > 0 && entry.multiplier > 0 && <div className="admin-impact" role="status">
         每轮启动先预留 <strong>{format.format(reservedPoints(entry, base.tokensPerPoint))} 分</strong>，回执按实际 Token 结算。
       </div>}

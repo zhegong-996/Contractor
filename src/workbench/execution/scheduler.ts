@@ -193,7 +193,7 @@ export function openScheduler(file: string, initialRules: ExecutionRule[], clock
     },
     cancels: name => all<{ id: number }>(`SELECT id FROM runs WHERE worker=? AND cancel_at IS NOT NULL
       AND state IN ('claimed','unknown') ORDER BY id`, [name]).map(row => row.id),
-    claimNext(name, claim, eligible = () => true) {
+    claimNext(name, claim, eligible = () => true, priority) {
       return atomic(() => {
         const held = one<{ job: string; lane: string; rule: string }>(`SELECT job,lane,rule FROM runs
           WHERE worker=? AND claim=? AND state='claimed' AND cancel_at IS NULL`, [name, claim]);
@@ -203,7 +203,10 @@ export function openScheduler(file: string, initialRules: ExecutionRule[], clock
           AND NOT EXISTS (SELECT 1 FROM cards c WHERE c.lane=q.lane AND c.rule=q.rule AND c.kind='ask' AND c.state='open')
           AND NOT EXISTS (SELECT 1 FROM runs a WHERE a.state='queued' AND a.lane=q.lane AND a.rule=q.rule AND a.id<q.id)
           ORDER BY q.not_before,q.id`, [now()]);
-        const row = candidates.find(row => rules.has(row.rule) && eligible(row));
+        // Only reorder due heads. A priority change cannot bypass a lane, lease, retry delay or unanswered question.
+        const ready = candidates.filter(row => rules.has(row.rule) && eligible(row));
+        const row = priority && ready.length > 1
+          ? ready.map(item => ({ item, rank: priority(item.lane) })).sort((a, b) => b.rank - a.rank)[0]?.item : ready[0];
         if (!row) return null;
         const issued = one<{ value: number }>('UPDATE lease_sequence SET value=value+1 WHERE id=1 RETURNING value')!.value;
         const token = randomBytes(32).toString('base64url');

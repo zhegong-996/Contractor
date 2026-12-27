@@ -182,10 +182,15 @@ console.log('核对门店推荐理由的 280px、320px、360px 验收条件。' 
   assert.deepEqual(work.recordProductCheck('product', id, review), work.recordProductCheck('product', id, review));
   assert.throws(() => work.recordProductCheck('product', id, { ...review, note: '迟到核对' }), { status: 409 });
   await assert.rejects(work.accept('product', id, first.revision, '', ''), { status: 409 });
-  const reopen = { revision: first.revision, reason: '仅重做 280px 正文宽度核对' };
+  const failedCase = detail().failedCases[0]!;
+  assert.equal(failedCase.id, 'task-1');
+  const reopen = { revision: first.revision, reason: '仅重做 280px 正文宽度核对', failedCase };
+  assert.throws(() => work.revise('product', id, { ...reopen, failedCase: { ...failedCase, id: 'task-2' } }), { status: 409 });
   assert.deepEqual(work.revise('product', id, reopen), { version: 2 });
   assert.deepEqual(work.revise('product', id, reopen), { version: 2 });
   const second = await wait(() => detail().result?.version === 2 ? detail().result : undefined);
+  assert.throws(() => work.revise('product', id, { ...reopen, reason: '迟到的不同结论' }), { status: 409 });
+  assert.equal(detail().failedCases.length, 0);
   const baseline = { ticket: id, revision: first.revision }, challenger = { ticket: id, revision: second.revision };
   const definition = { title: '复查 280px 正文宽度', baseline, check: { kind: 'manual' as const, id: 'task-1' } };
   assert.throws(() => work.createRegressionCase('engineering', 'store', definition), { status: 403 });

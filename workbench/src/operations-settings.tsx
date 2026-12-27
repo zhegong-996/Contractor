@@ -27,11 +27,18 @@ export function ModelServices() {
     {!data.data && !data.error && <Loading />}
     {data.data && <div className="admin-provider-grid">{data.data.map(row => {
       const provider = modelProviders[row.provider];
+      const chat = new Map([['unsupported', '此服务不提供站内对话'], ['disconnected', '已断开，请重新连接'],
+        ['missing', '未连接'], ['not-authorized', '当前模型未获许可'], ['configured', '已选模型，实际对话时校验凭据']]);
+      const execution = new Map([['paused', '平台已暂停'], ['no-agent', '还没有项目执行 Agent'],
+        ['login-required', '凭据未就绪，请设备所有者检查'], ['candidate', '有可用执行端，派工前核对项目权限与额度'],
+        ['unconfirmed', '未确认可接单，请设备所有者检查连接']]);
       return <article className="admin-provider" key={row.provider}>
         <header><span className="admin-glyph"><provider.icon size={21} aria-hidden="true" /></span>
-          <Pill tone={row.enabled ? 'green' : 'amber'}>{row.enabled ? '允许执行' : '已暂停'}</Pill></header>
+          <Pill tone={row.enabled ? 'neutral' : 'amber'}>{row.enabled ? '策略已启用' : '已暂停'}</Pill></header>
         <div><h2>{provider.name}</h2><p>{provider.engine}</p></div>
         <dl>
+          <div><dt>个人对话</dt><dd>{chat.get(row.conversation)}</dd></div>
+          <div><dt>项目执行</dt><dd>{execution.get(row.execution)}</dd></div>
           <div><dt>平台服务配置</dt><dd>{row.registered ? '已保存' : row.removed ? '已删除' : '使用默认策略'}</dd></div>
           <div><dt>部署或连接登记</dt><dd>{row.configured ? '已登记' : '尚未登记'}</dd></div>
           <div><dt>模型范围</dt><dd>{row.models.length ? '限定 ' + row.models.length + ' 个模型' : '沿用 Agent 授权'}</dd></div>
@@ -161,23 +168,21 @@ function ModelServiceDialog({ service, current, reload, refresh, close }: {
 }
 
 type ServiceStatusView = {
-  feishu: string; cards: string; knowledge: { state: string; mode: string; checkedAt: number };
-  inbox?: { pending: number; overdue: number; oldest: number | null }; pendingReceipts: number; notificationsPaused: boolean;
+  knowledge: { state: string; mode: string; checkedAt: number };
   plugins?: CapabilityProvider[];
-  im?: { id: string; ready: boolean; inbox: { pending: number; overdue: number } }[];
   github?: { repository: string; state: string }[];
   storage?: { state: string }; executor?: 'autoloop' | 'contractor';
 };
 const states: Record<string, string> = { ready: '就绪', connecting: '连接中', reconnecting: '重连中',
   unavailable: '异常', disabled: '未启用', stopped: '已停止' };
 const pluginTitles: Record<CapabilityProvider['capability'], string> = {
-  delivery: '交付证据', sources: '资料读取', memory: '知识检索', expert: '只读专家', gateway: '渠道标准化', assistant: '模型整理',
+  delivery: '交付证据', sources: '资料读取', memory: '知识检索', expert: '只读专家', assistant: '模型整理',
   assistantHarness: 'Agent 上下文与技能',
 };
 const providerTitles: Record<string, string> = {
-  'github-actions': 'GitHub Actions', 'project-sources': 'GitHub、飞书、Figma',
+  'github-actions': 'GitHub Actions', 'project-sources': 'GitHub、Figma',
   'octop-index': 'Octop Memory', 'native-search': 'Contractor 内置检索',
-  'deepseek-readonly': 'DeepSeek 只读适配器', 'octop-feishu': 'Octop Gateway', 'native-feishu': '飞书原生入口',
+  'deepseek-readonly': 'DeepSeek 只读适配器',
   'scoped-assistant-context': 'Contractor Agent Harness', 'text-completions': '模型接口',
 };
 
@@ -185,27 +190,20 @@ export function ServiceStatus() {
   const status = useData<ServiceStatusView>('admin/service-status', 5000);
   if (status.error) return <Failure error={status.error} retry={() => void status.refetch()} />;
   if (!status.data) return <Loading />;
-  const { feishu, cards, knowledge, inbox, pendingReceipts, notificationsPaused, plugins, im, github, executor, storage } = status.data;
+  const { knowledge, plugins, github, storage } = status.data;
   return <>
     <div className="admin-provider-grid">
-    {([['飞书消息', feishu], ['飞书卡片回调', cards], ['知识索引', knowledge.state]] as const).map(([label, state]) =>
+    {([['知识索引', knowledge.state]] as const).map(([label, state]) =>
       <article className="admin-health-card" key={label}><header><h2>{label}</h2>
         <Pill tone={state === 'ready' ? 'green' : state === 'disabled' ? 'neutral' : 'amber'}>{states[state] ?? '未知'}</Pill></header>
         {label === '知识索引' && knowledge.checkedAt > 0 && <time>上次检查 {date(new Date(knowledge.checkedAt).toISOString(), true)}</time>}
       </article>)}
     </div>
-    <Section title="待处理与通知">
-      {inbox && <div className="record-row"><strong>飞书入站事件</strong><span>{inbox.pending} 条待处理</span>
-        {!!inbox.overdue && <Pill tone="amber">{inbox.overdue} 条滞留</Pill>}{inbox.oldest && <time>最早 {date(new Date(inbox.oldest).toISOString(), true)}</time>}</div>}
-      {im?.map(channel => <div className="record-row" key={channel.id}><strong>{channel.id}</strong>
-        <Pill tone={channel.ready ? 'green' : 'amber'}>{channel.ready ? '就绪' : '未就绪'}</Pill><span>{channel.inbox.pending} 条待处理</span>
-        {!!channel.inbox.overdue && <Pill tone="amber">{channel.inbox.overdue} 条滞留</Pill>}</div>)}
+    <Section title="代码仓库与存储">
       {github?.map(repository => <div className="record-row" key={repository.repository}><strong>{repository.repository}</strong>
         <Pill tone={repository.state === 'ready' ? 'green' : 'amber'}>{states[repository.state] ?? repository.state}</Pill></div>)}
-      <div className="record-row"><strong>{executor === 'autoloop' ? 'AutoLoop' : 'Contractor'} 执行回执待补写</strong><span>{pendingReceipts} 条</span></div>
       {storage && <div className="record-row"><strong>运行数据</strong><Pill tone={storage.state === 'temporary' ? 'amber' : 'neutral'}>
         {storage.state === 'temporary' ? '位于临时目录，需迁至持久存储' : '使用独立运行目录'}</Pill></div>}
-      <div className="record-row"><strong>通知外发</strong><Pill tone={notificationsPaused ? 'amber' : 'green'}>{notificationsPaused ? '已暂停' : '可发送'}</Pill></div>
     </Section>
     {!!plugins?.length && <Section title="当前插件">
       <div className="workbench-table-scroll" tabIndex={0} role="region" aria-label="运行插件表格">
@@ -220,7 +218,7 @@ export function ServiceStatus() {
   </>;
 }
 
-const purposeNames = { summary: '群整理', personal: '个人代办', execution: '项目执行' } as const;
+const purposeNames = { personal: '个人代办', execution: '项目执行' } as const;
 const sections = { responsibilities: '成员职责', dispatch: '牵头与决定人', modelRoutes: '主备模型' } as const;
 type RoutingSection = keyof typeof sections;
 type Editor = { section: RoutingSection; index?: number; base: ProjectRouting };
@@ -243,7 +241,6 @@ export function ProjectRoutingPanel({ project }: { project: string }) {
         <div className="access-identity"><strong>{label}</strong><div className="inline-meta">{notes.join(' · ')}</div></div>
         <Button size="sm" variant="ghost" onClick={() => open(section, index)}>编辑</Button>
       </div>)}
-      {section === 'modelRoutes' && view.summaryUsesFixedModel && <p className="muted-text">群整理优先使用此处的主备模型。移除该规则后恢复部署默认值。</p>}
     </Section>;
   }
   return <>
@@ -253,7 +250,7 @@ export function ProjectRoutingPanel({ project }: { project: string }) {
     {team && <EngineeringTeamForm project={project} base={team} close={() => setTeam(undefined)} />}
     {rows('responsibilities', view.responsibilities.map(row => [duty(row.function), row.member]))}
     {rows('dispatch', view.dispatch.map(row => [duty(row.function), row.topic ? view.topics.find(topic => topic.id === row.topic)?.title ?? row.topic : '项目默认',
-      name(row.agent), row.decider ? '决定人 ' + row.decider : '按项目规则选择决定人']))}
+      name(row.agent), ...(row.alternates?.length ? ['按负载分配 · ' + row.alternates.map(name).join('、')] : []), row.decider ? '决定人 ' + row.decider : '按项目规则选择决定人']))}
     {rows('modelRoutes', view.modelRoutes.map(row => [purposeNames[row.purpose], name(row.agent), row.models.join(' → ')]))}
     <ProjectDeviceRouting project={project} />
     {editor && <RoutingDialog endpoint={path} editor={editor} close={() => setEditor(undefined)} />}
@@ -351,8 +348,7 @@ function RoutingDialog({ endpoint, editor, close }: { endpoint: string; editor: 
   const [purpose, setPurpose] = useState<keyof typeof purposeNames>(prior && 'purpose' in prior ? prior.purpose : 'execution');
   const [models, setModels] = useState(prior && 'models' in prior ? prior.models : []);
   const { run, busy } = useActions();
-  const modelAgents = base.agents.filter(row => row.models.length && (purpose !== 'personal' || row.kind === 'personal')
-    && (purpose !== 'summary' || row.canSummarize));
+  const modelAgents = base.agents.filter(row => row.models.length && (purpose !== 'personal' || row.kind === 'personal'));
   const allowed = modelAgents.find(row => row.id === agent)?.models ?? [];
   const dutyOptions = (selected: string) => <><option value="">选择职责</option>
     {selected && !base.duties.some(row => row.id === selected) && <option value={selected} disabled>{selected}（不可用）</option>}
@@ -369,12 +365,12 @@ function RoutingDialog({ endpoint, editor, close }: { endpoint: string; editor: 
     };
     if (section === 'responsibilities') apply(update.responsibilities, values && { member: String(values.get('member')), function: role });
     if (section === 'dispatch') apply(update.dispatch, values && { topic: String(values.get('topic') || '') || undefined,
-      function: role, agent, decider: String(values.get('decider') || '') || undefined });
+      function: role, agent, ...(values.has('alternate') && { alternates: values.getAll('alternate').map(String) }), decider: String(values.get('decider') || '') || undefined });
     if (section === 'modelRoutes') apply(update.modelRoutes, values && { purpose, agent, models: models.filter(Boolean) });
     if (await run(() => api(endpoint, update), '项目配置已更新')) close();
   }
   const member = prior && 'member' in prior ? prior.member : undefined;
-  const rule = prior && 'topic' in prior ? prior : undefined;
+  const rule = section === 'dispatch' && index !== undefined ? base.dispatch[index] : undefined;
   return <Modal title={sections[section]} close={close}><form className="form" onSubmit={event => {
     event.preventDefault(); void save(new FormData(event.currentTarget));
   }}>
@@ -386,6 +382,11 @@ function RoutingDialog({ endpoint, editor, close }: { endpoint: string; editor: 
       <Field label="适用主题"><select name="topic" aria-label="适用主题" defaultValue={rule?.topic ?? ''}><option value="">项目默认</option>
         {base.topics.map(row => <option key={row.id} value={row.id}>{row.title}</option>)}</select></Field>
       <Field label="牵头 Agent"><select aria-label="牵头 Agent" required value={agent} onChange={event => setAgent(event.target.value)}>{agentOptions(base.agents.filter(row => row.function === role))}</select></Field>
+      {!!agent && base.agents.some(a => a.function === role && a.id !== agent) &&
+        <Field label="共同接单" hint="自动派工时，按能力和待处理量选择。同等负载优先牵头 Agent。">
+          <div className="form" key={role + agent}>{base.agents.filter(a => a.function === role && a.id !== agent).map(a =>
+            <label key={a.id}><input type="checkbox" name="alternate" value={a.id} defaultChecked={rule?.alternates?.includes(a.id)} /> {a.title} · {a.owner}</label>)}</div>
+        </Field>}
       <Field label="执行决定人"><select name="decider" aria-label="执行决定人" defaultValue={prior && 'decider' in prior ? prior.decider ?? '' : ''}>
         <option value="">按项目规则</option>{memberOptions}</select></Field>
     </>}
@@ -409,70 +410,4 @@ function RoutingDialog({ endpoint, editor, close }: { endpoint: string; editor: 
       <Button disabled={busy || section === 'modelRoutes' && (!models[0] || models.some(model => !allowed.includes(model)))} type="submit">保存</Button>
     </div>
   </form></Modal>;
-}
-
-type ProjectTriggerView = {
-  revision: string; keywords: string[]; sensitivity: 'strict' | 'balanced' | 'open';
-  silenceMinutes: number; mentionAlways: boolean;
-  wakes: { project: string; chat: string; at: string; message: string; text: string; keyword: string; member?: string }[];
-};
-const sensitivityNames: Record<ProjectTriggerView['sensitivity'], string> = {
-  strict: '只收关键词与点名', balanced: '过滤闲聊与无关消息', open: '全部接收（仍过滤敏感信息）',
-};
-export function ProjectTriggerPanel({ project }: { project: string }) {
-  const data = useData<ProjectTriggerView>('project/' + part(project) + '/trigger');
-  const [draft, setDraft] = useStored<ProjectTriggerView | undefined>('trigger:' + project, undefined);
-  const [keyword, setKeyword] = useState('');
-  const { run, busy } = useActions();
-  if (data.error) return <Failure error={data.error} retry={() => void data.refetch()} />;
-  if (!data.data) return <Loading />;
-  const current = draft ?? data.data;
-  const set = (patch: Partial<ProjectTriggerView>) => setDraft({ ...current, ...patch });
-  const dirty = draft !== undefined;
-  const save = async () => {
-    if (!await run(() => api('project/' + part(project) + '/trigger', {
-      revision: current.revision, keywords: current.keywords, sensitivity: current.sensitivity,
-      silenceMinutes: current.silenceMinutes, mentionAlways: current.mentionAlways,
-    }), '唤醒策略已保存')) return;
-    setDraft(undefined);
-    await data.refetch();
-  };
-  const addKeyword = () => {
-    const value = keyword.trim();
-    if (!value || current.keywords.includes(value)) return;
-    set({ keywords: [...current.keywords, value] });
-    setKeyword('');
-  };
-  return <div className="detail-stack">
-    <Section title="唤醒关键词" action={<span className="muted-text">{current.keywords.length} 条</span>}>
-      {current.keywords.length ? <div className="workbench-table-scroll" role="region" aria-label="唤醒关键词">
-        <table className="workbench-table admin-data-table"><thead><tr><th scope="col">关键词</th><th scope="col">命中行为</th><th scope="col" /></tr></thead>
-          <tbody>{current.keywords.map(term => <tr key={term}><td><code>{term}</code></td><td>命中即保留并记录一次唤醒</td>
-            <td><Button size="sm" variant="ghost" onClick={() => set({ keywords: current.keywords.filter(row => row !== term) })}>移除</Button></td></tr>)}
-          </tbody></table>
-      </div> : <p className="muted-text">未配置关键词时按灵敏度接收。</p>}
-      <div className="actions"><Field label="新增关键词"><Input aria-label="新增唤醒关键词" value={keyword} maxLength={60}
-        onChange={event => setKeyword(event.target.value)} placeholder="例如：紧急、上线、验收" /></Field>
-        <Button size="sm" type="button" onClick={addKeyword} disabled={!keyword.trim()}>添加</Button></div>
-    </Section>
-    <Section title="接收策略">
-      <Field label="灵敏度" hint={sensitivityNames[current.sensitivity]}><select aria-label="灵敏度" value={current.sensitivity}
-        onChange={event => set({ sensitivity: event.target.value as ProjectTriggerView['sensitivity'] })}>
-        {(Object.keys(sensitivityNames) as ProjectTriggerView['sensitivity'][]).map(value => <option key={value} value={value}>{sensitivityNames[value]}</option>)}
-      </select></Field>
-      <Field label="唤醒后沉默期（分钟）" hint="唤醒后这段时间内的非关键词消息不再触发整理，0 表示不沉默。">
-        <Input type="number" min={0} max={10080} aria-label="唤醒后沉默期" value={current.silenceMinutes}
-          onChange={event => set({ silenceMinutes: Math.max(0, Math.min(10080, Number(event.target.value) || 0)) })} /></Field>
-      <label className="check-row"><input type="checkbox" checked={current.mentionAlways}
-        onChange={event => set({ mentionAlways: event.target.checked })} />严格模式下被点名的消息仍然接收</label>
-      <div className="form-actions"><Button type="button" onClick={() => void save()} disabled={busy || !dirty}>保存策略</Button></div>
-    </Section>
-    <Section title="唤醒记录" action={<span className="muted-text">{data.data.wakes.length} 条</span>}>
-      {data.data.wakes.length ? data.data.wakes.slice(0, 30).map(row => <div className="revision-note" key={row.message}>
-        <div className="inline-meta"><Pill tone="green">{row.keyword}</Pill><span>{row.member ?? '未绑定成员'}</span>
-          <time>{date(new Date(row.at).toISOString(), true)}</time></div>
-        <p>{row.text}</p>
-      </div>) : <p className="muted-text">尚无唤醒记录。命中关键词的群消息会出现在这里，整理过程可按原消息回放。</p>}
-    </Section>
-  </div>;
 }

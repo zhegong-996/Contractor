@@ -14,14 +14,13 @@ type AuthorityPorts = {
   topicContextUsable: (work: Work, manifest?: Assembled) => boolean;
   member: (project: string, actor: string) => boolean;
   octopCurrent: (work: Work) => boolean;
-  octopIMCurrent: (work: Work) => boolean;
   workerHarnessCurrent: (work: Work, manifest?: Assembled) => boolean;
   knowledgeDecisionsReadable: (entry: KnowledgeEntry, actor?: string) => boolean;
 };
 
 export function knowledgeAuthority(knowledge: Pick<ProjectKnowledge, 'get' | 'granted' | 'usable' | 'directory' | 'current'>, ports: AuthorityPorts) {
   const { workOf, connected, originOutput, accessReader, outputReader, manifestFor, childResultsUsable, topicContextUsable,
-    member, octopCurrent, octopIMCurrent, workerHarnessCurrent, knowledgeDecisionsReadable } = ports;
+    member, octopCurrent, workerHarnessCurrent, knowledgeDecisionsReadable } = ports;
 
   function entryEvidence(entry: KnowledgeEntry, visited = new Set<string>(), current = false): boolean {
     if (!connected(entry) || visited.has(entry.id) || current && entry.retirement) return false;
@@ -48,7 +47,7 @@ export function knowledgeAuthority(knowledge: Pick<ProjectKnowledge, 'get' | 'gr
   const outputUsable = (id: string, output: Output): boolean => {
     const current = workOf(id)!;
     const manifest = manifestFor(output.run, output.attempt);
-    if (!octopCurrent(current) || !octopIMCurrent(current) || !workerHarnessCurrent(current, manifest)
+    if (!octopCurrent(current) || !workerHarnessCurrent(current, manifest)
       || !topicContextUsable(current, manifest) || !childResultsUsable(manifest)) return false;
     const reader = outputReader(output, current);
     const sources = output.sources.map(ref => {

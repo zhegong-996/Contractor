@@ -7,7 +7,8 @@ export const runnerAgentSchema = z.object({
   engine: z.enum(['codex', 'claude', 'acp', 'command', 'cursor', 'octop']),
   model: z.string().max(100).optional(),
   execution: z.object({
-    kind: z.enum(['sandbox', 'remote', 'test', 'harness']),
+    kind: z.enum(['sandbox', 'remote', 'test', 'harness', 'container']),
+    image: z.string().max(300).regex(/^(?:[a-z0-9][a-z0-9./:_-]*@)?sha256:[a-f0-9]{64}$/).optional(),
     provider: z.string().regex(/^[a-z][a-z0-9-]{0,60}$/),
     credential: z.string().regex(/^[a-z][a-z0-9-]{0,47}$/).optional(),
     effort: z.enum(['low', 'medium', 'high']).default('low'),

@@ -3,7 +3,6 @@ import { DatabaseSync, type SQLInputValue } from 'node:sqlite';
 import { credential, digest } from '../../../upstream/autoloop/kernel/credentials.ts';
 import { keyOf, View, type Change, type Table } from '../../../upstream/autoloop/kernel/evolve.ts';
 import { commit } from '../../../upstream/autoloop/kernel/store.ts';
-import { digestAgentId, discussionRule } from '../discussion.ts';
 import { executionSource, ruleName } from './contract.ts';
 import { openScheduler } from './scheduler.ts';
 
@@ -18,8 +17,6 @@ export function checkTransferBoundary(db: DatabaseSync) {
       throw new Error('有活动或未确认停止的租约。先让原调度器接回并结清。');
     if (run.state === 'queued' && run.attempts !== 0)
       throw new Error('有等待重试的尝试。先在原调度器结清或停止。');
-    if (run.state === 'queued' && String(run.rule).startsWith(discussionRule('')))
-      throw new Error('有尚未处理的群整理运行。先在原调度器结清。');
   }
   if (db.prepare('SELECT 1 FROM timers WHERE event_id IS NULL LIMIT 1').get())
     throw new Error('有尚未触发的复查定时器。先在原调度器处理或取消。');
@@ -90,8 +87,6 @@ export function importAutoLoop(from: DatabaseSync, filename: string, secret: str
 function configuredAgent(rule: string) {
   const taskPrefix = ruleName('');
   if (rule.startsWith(taskPrefix)) return rule.slice(taskPrefix.length);
-  const digestPrefix = discussionRule('');
-  if (rule.startsWith(digestPrefix)) return digestAgentId(rule.slice(digestPrefix.length));
   throw new Error('存在工作台以外的 AutoLoop 规则，无法核对归属。');
 }
 

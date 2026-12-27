@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import assert from 'node:assert/strict';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
@@ -5,7 +6,6 @@ import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { setTimeout as delay } from 'node:timers/promises';
 import test from 'node:test';
-import { FeishuSources } from '../src/feishu-sources.ts';
 import { FigmaSources } from '../src/workbench/figma-source.ts';
 import { FigmaAccess } from '../src/workbench/figma-access.ts';
 import { knowledgeSource, readKnowledgeSource } from '../src/workbench/knowledge-sources.ts';
@@ -38,16 +38,15 @@ test('仅导入已配置 Figma 节点，可见文本按原型版本留痕', asyn
       '1:5': { document: { id: '1:5', name: '其它节点', type: 'TEXT', characters: '范围外正文' } },
     } });
   }, name => name === 'STORE' ? 'test-token' : undefined);
-  const feishu = new FeishuSources(async () => assert.fail('不是飞书来源'));
-  const first = await readKnowledgeSource(connection, feishu, undefined, reader);
+  const first = await readKnowledgeSource(connection, undefined, reader);
   assert.equal(first.body, '门店反馈\n适合通勤');
   assert.equal(first.source.url, 'https://www.figma.com/design/FileKey/branch/BranchKey/test?node-id=1-2&version-id=100');
   version = '101';
-  const next = await readKnowledgeSource(connection, feishu, undefined, reader);
+  const next = await readKnowledgeSource(connection, undefined, reader);
   assert.notEqual(next.source.fingerprint, first.source.fingerprint);
   assert.equal(next.source.authority, first.source.authority);
   const pinned = knowledgeSource('store', { ...resource, url: resource.url! + '&version-id=100' })!;
-  await assert.rejects(readKnowledgeSource(pinned, feishu, undefined, reader), /节点或版本/);
+  await assert.rejects(readKnowledgeSource(pinned, undefined, reader), /节点或版本/);
 });
 
 test('Figma PNG 只取指定版本及节点，图片下载不携带读取凭据', async () => {
@@ -107,6 +106,10 @@ test('Figma 新版只生成候选，源站拒绝后隐藏正文、派生知识�
       skill: '核对推荐理由', capability: '按已授权口径核对', engine: 'command', command: [process.execPath, fixture],
       execution: { kind: 'test', provider: 'fixture' }, model: 'fixture', active: true }],
   });
+  config.projects[0]!.sourceHooks = { figma: 'TEST_FIG', acl: 'TEST_ACL' };
+  const passcode = process.env.CONTRACTOR_HOOK_TEST_FIG = randomUUID();
+  const token = process.env.CONTRACTOR_HOOK_TEST_ACL = randomUUID();
+  t.after(() => { delete process.env.CONTRACTOR_HOOK_TEST_FIG; delete process.env.CONTRACTOR_HOOK_TEST_ACL; });
   const work = await openCollaboration(config, auth);
   t.after(async () => {
     await work.close();
@@ -132,15 +135,39 @@ test('Figma 新版只生成候选，源站拒绝后隐藏正文、派生知识�
   work.changeAccess('design', ticket, grant.id, 'granted');
   const result = await wait(() => work.detail('product', ticket).result);
   await work.accept('product', ticket, result.revision, '仅门店试点', '已核对的门店推荐理由');
+  work.voteFeedback('product', ticket, { revision: result.revision, sentiment: 'down', note: '受限原型的行宽反馈' });
+  assert.equal(work.detail('product', ticket).feedback[0]?.note, '受限原型的行宽反馈');
   const derivedId = work.detail('product', ticket).candidate!;
   const derived = work.browse('product', 'store', '', true).find(item => item.id === derivedId);
   assert.ok(derived && 'revision' in derived && derived.revision);
   await work.publish('product', derivedId, derived.revision);
 
   version = '101';
+  const hook = { event_type: 'FILE_VERSION_UPDATE', file_key: 'BranchKey', timestamp: new Date().toISOString(),
+    webhook_id: 'test', version_id: '101', passcode, body: 'untrusted-content' };
+  await assert.rejects(work.receiveSourceHook('store', 'figma', { ...hook, passcode: token }), { status: 403 });
+  config.projects[0]!.observeSources = ['figma'];
+  const previousReads = nodeRequests;
+  await work.receiveSourceHook('store', 'figma', { ...hook, webhook_id: 'observed' });
   await work.refreshFigma();
+  assert.equal(status().observe, true);
+  assert.equal(status().adopted?.revision, '100');
+  await assert.rejects(work.knowledgePreview('design', first.id, first.revision), { status: 409 });
+  await assert.rejects(work.importKnowledge('design', 'store', { resource: ref }), { status: 409 });
+  assert.equal(nodeRequests, previousReads);
+  assert.equal(work.sourceLog('product', 'store').entries[0]!.decision, 'would_attach');
+  config.projects[0]!.observeSources = [];
+  await work.receiveSourceHook('store', 'figma', hook);
+  await work.receiveSourceHook('store', 'figma', hook);
+  assert.equal(nodeRequests, previousReads + 1);
+  assert.ok(!JSON.stringify(work.sourceLog('product', 'store')).includes(passcode));
   const next = status().candidate!;
   assert.notEqual(next, first.id);
+  assert.equal(status().revision, '101');
+  assert.equal(status().adopted?.id, first.id);
+  assert.equal(status().node, '1:2');
+  assert.deepEqual(work.figmaSourceStatus('product', 'store'), []);
+
   assert.ok(work.browse('design', 'store', '试点口径-100').some(item => item.id === first.id));
   assert.ok(!work.browse('design', 'store', '试点口径-101').some(item => item.id === next));
   const before = nodeRequests;
@@ -148,7 +175,16 @@ test('Figma 新版只生成候选，源站拒绝后隐藏正文、派生知识�
   assert.equal(nodeRequests, before, '相同 Figma 版本不重复抓取节点');
   const candidate = work.browse('design', 'store', '', true).find(item => item.id === next);
   assert.ok(candidate && 'revision' in candidate && candidate.revision);
+  const observe = (value: boolean) => work.setSourceMode('product', 'store',
+    { source: 'figma', observe: value, revision: work.sourceLog('product', 'store').revision });
+  observe(true);
+  const preview = work.browse('design', 'store', '', true).find(item => item.id === next)!;
+  assert.ok('sourceInfo' in preview && preview.sourceInfo?.observe && !preview.canPublish);
+  await assert.rejects(async () => work.publish('design', next, candidate.revision), { status: 409 });
+  assert.equal(nodeRequests, before);
+  observe(false);
   await work.publish('design', next, candidate.revision);
+  assert.equal(status().adopted?.id, next);
   assert.equal(work.executionSnapshot('product', ticket, result.run).readable, true);
   const awaiting = work.start('design', { project: 'store', title: '门店原型只读验收', request: '核对原型', agent: 'reviewer',
     material: [next], priority: 'normal', nonce: 'figma-recheck-test' });
@@ -170,6 +206,12 @@ test('Figma 新版只生成候选，源站拒绝后隐藏正文、派生知识�
   forbidden = true;
   await work.refreshFigma();
   assert.equal(status().state, 'unavailable');
+  assert.deepEqual(work.detail('product', ticket).feedback, []);
+  assert.throws(() => work.voteFeedback('product', ticket, { revision: result.revision, sentiment: 'up' }), { status: 409 });
+  assert.equal(status().adopted, undefined);
+  assert.equal(status().node, undefined);
+  assert.equal(status().revision, undefined);
+  assert.equal(status().candidate, undefined);
   for (const row of [ticketGrant(lastGrant.id), inventory(lastGrant.id)]) {
     assert.equal(row.state, 'source-unavailable');
     assert.equal(row.approvalState, 'granted');
@@ -224,4 +266,13 @@ test('Figma 新版只生成候选，源站拒绝后隐藏正文、派生知识�
   assert.equal(snapshot.materials?.[0]?.sourceRevision, '101');
   assert.doesNotMatch(JSON.stringify(snapshot.contents), /task\.previous-output/);
   assert.equal(ticketGrant(freshGrant.id).state, 'granted');
+  const deny = { sequence: 5, resource: ref, allowed: false };
+  await assert.rejects(work.receiveSourceHook('store', 'acl', deny, passcode), { status: 403 });
+  assert.deepEqual(await work.receiveSourceHook('store', 'acl', deny, token), { changed: true });
+  assert.deepEqual(await work.receiveSourceHook('store', 'acl', { ...deny, sequence: 4, allowed: true }, token), { changed: false });
+  await assert.rejects(work.receiveSourceHook('store', 'acl', { ...deny, allowed: true }, token), { status: 409 });
+  assert.equal(work.executionSnapshot('design', reopened, recovered.run).readable, false);
+  assert.equal(work.detail('design', reopened).result, undefined);
+  await work.receiveSourceHook('store', 'acl', { ...deny, sequence: 6, allowed: true }, token);
+  assert.equal(work.executionSnapshot('design', reopened, recovered.run).readable, false);
 });

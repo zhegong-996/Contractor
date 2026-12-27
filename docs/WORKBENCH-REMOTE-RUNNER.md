@@ -4,7 +4,7 @@
 
 在工作台运行目录的 `workbench.json` 配置 `remoteRunnerPort`，并将 `runnerConnectUrl` 设置为团队的 HTTPS 根地址，例如 `https://collab.example.com`。在该入口保留原始 Host，将 `/runner/connect/*` 转给工作台监听端口，将 `/api/runner/*` 转给独立的执行端监听端口，两者均在回环地址上。生产入口可对签发连接请求和浏览器登录做限流，回环 HTTP 可用于本机或隔离联调。日常使用只需知道团队地址。
 
-飞书登录和工作台已使用固定 HTTPS 地址时，可以将 `runnerConnectUrl` 与 `workbenchPublicUrl` 设为同一个根地址。若外层 HTTPS 隧道只转发到一个本机端口，可将该端口接到 `node scripts/workbench-https-proxy.mjs 4635`。脚本从 `COLLAB_STATE_DIR` 读取配置，并将设备协议转给独立的接单端口。浏览器在同一域名确认设备，之后在「我的 Worker」单独授权项目。
+工作台已使用固定 HTTPS 地址时，可以将 `runnerConnectUrl` 与 `workbenchPublicUrl` 设为同一个根地址。若外层 HTTPS 隧道只转发到一个本机端口，可将该端口接到 `node scripts/workbench-https-proxy.mjs 4635`。脚本从 `COLLAB_STATE_DIR` 读取配置，并将设备协议转给独立的接单端口。浏览器在同一域名确认设备，之后在「我的 Worker」单独授权项目。
 
 在 `agents` 登记负责人、项目、职责和模型。支持如下远程运行配置。
 
@@ -14,7 +14,7 @@
 | Claude Code | `"engine": "claude"`，`"model": "deepseek-v4-pro"`，`"execution": {"kind":"remote","provider":"deepseek","effort":"low"}` | 从已配置 Claude Code 的本机终端启动执行端。执行端读取本机进程已有的 `ANTHROPIC_BASE_URL` 和 `ANTHROPIC_AUTH_TOKEN`，仅使用 DeepSeek 的官方 Anthropic 兼容端点。工单经标准输入提供，工具关闭，本轮临时会话在回执确认后清理。 |
 | Codex | `"engine": "codex"`，`"model": "gpt-6.1-sol"`，`"execution": {"kind":"remote","provider":"openai","credential":"codex","domains":["chatgpt.com","api.openai.com","auth.openai.com"]}` | 在执行机装好 Codex 和与宿主系统匹配的隔离依赖。在 Runner 数据目录下按现有约定配置 `member-credentials/<owner>/codex.json`。 |
 
-远程 Codex 支持只读任务和受限代码任务。Claude Code 只处理只读任务。代码任务沿用工作台已有的研发接单、仓库基线、提交回收和验收路径。平台群整理继续用 `discussion.agent` 选择工作台本机执行 Agent。项目的 `dispatch` 可把工单交给已登记的远程 Agent。Cursor、ACP 及其他引擎尚未完成隔离适配，登记名称或声明能力不会使它们自动可执行。
+远程 Codex 支持只读任务和受限代码任务。Claude Code 只处理只读任务。代码任务沿用工作台已有的研发接单、仓库基线、提交回收和验收路径。项目的 `dispatch` 可把工单交给已登记的远程 Agent。Cursor、ACP 及其他引擎尚未完成隔离适配，登记名称或声明能力不会使它们自动可执行。
 
 远端代码运行取得冻结的代码包，不取得工作台 Git 凭据或 `.git`。每包最多 8 MiB、4000 个文件，最多十个写入范围；大仓库当前会明确阻塞，尚不支持分片下载。回传必须包含本轮代码包哈希、路径差异和停止证明。工作台重新检查资料授权、写入路径及本地基线，再复用原有隔离工作区导入和 Git 提交。重复回传不会覆盖新改动，也不会产生第二个提交。远端的 CLI 模型回报与本轮配置不一致时交付失败。
 
@@ -92,7 +92,7 @@ export CONTRACTOR_SANDBOX_ROOT="$sandbox_install/node_modules/@anthropic-ai/sand
 
 ### 回执跨库恢复
 
-处理本机任务和群整理时，Contractor 在提交调度器前保存待补写记录，绑定原运行、尝试、租约摘要和经校验的回执。调度器确认后，按租约编号与回执摘要校验。在一个工作台事务内提交用量、积分、成果或整理建议和通知入箱。事务失败时，原生 worker 重报或服务重启均可补写该记录。同一租约重报相同内容返回原确认，同一租约更改回执内容返回冲突。待补写期间相关执行范围等待结清，其他执行范围可继续工作。
+处理本机任务时，Contractor 在提交调度器前保存待补写记录，绑定原运行、尝试、租约摘要和经校验的回执。调度器确认后，按租约编号与回执摘要校验。在一个工作台事务内提交用量、积分、成果或整理建议和通知入箱。事务失败时，原生 worker 重报或服务重启均可补写该记录。同一租约重报相同内容返回原确认，同一租约更改回执内容返回冲突。待补写期间相关执行范围等待结清，其他执行范围可继续工作。
 
 原消息、资料版本和授权在补写整理建议时复核。撤权后仍保留该次实际模型用量。恢复适用于已记录待补写数据的尝试。更早的记录需要有效的原始执行证据才能单独核对。
 
@@ -116,7 +116,7 @@ export CONTRACTOR_SANDBOX_ROOT="$sandbox_install/node_modules/@anthropic-ai/sand
 
 以下是早期跨主机只读链路的证据，不能替代后续代码交付验证。
 
-工作台运行在无共享目录的 Debian 虚拟机中，macOS 执行端经 SSH 转发接单。飞书入口使用测试事件。平台整理和后续接单实际调用 Codex，个人委托和接续实际调用 Claude Code 与本地 Ollama。
+工作台运行在无共享目录的 Debian 虚拟机中，macOS 执行端经 SSH 转发接单。平台整理和后续接单实际调用 Codex，个人委托和接续实际调用 Claude Code 与本地 Ollama。
 
 - 个人委托经资料所有者批准后领取。撤权后再次读取该轮上下文快照被拒绝。
 - 切断转发连接并重启接单程序后，原设备用同一工单、运行和尝试回传，用量只记一次。

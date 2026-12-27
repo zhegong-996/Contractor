@@ -11,7 +11,7 @@ test('受限子单单独授权，旧执行退出后接续，两项齐备才出�
   process.env.COLLAB_STATE_DIR = state;
   await mkdir(path.join(state, 'console'));
   const script = path.join(state, 'worker.mjs');
-  const events = ['rules', 'delivery'].map(fn => ({ id: fn, type: 'contractor.delegate', summary: '项目核对',
+  const events = ['delivery'].map(fn => ({ id: fn, type: 'contractor.delegate', summary: '项目核对',
     detail: JSON.stringify({ function: fn, title: fn, request: '只读核对' }) }));
   const proposal = ['等待两项结果', '```agent-autoloop', JSON.stringify({ events }), '```'].join('\n');
   await writeFile(script, [
@@ -32,7 +32,6 @@ test('受限子单单独授权，旧执行退出后接续，两项齐备才出�
   const roles = ['summary', 'rules', 'delivery'];
   const cfg = settingsSchema.parse({
     workbenchPublicUrl: 'https://suite.example',
-    feishu: { profile: 'fixture', appId: 'app', botId: 'ou_bot', decisionCards: true },
     projects: [{ id: 'store', title: '门店', members: ['product', 'engineering'], maintainers: ['product'] }],
     functions: roles.map(id => ({ id, title: id })),
     agents: roles.map(id => ({
@@ -42,35 +41,30 @@ test('受限子单单独授权，旧执行退出后接续，两项齐备才出�
     })),
   });
   cfg.agents.push({ ...cfg.agents.find(a => a.id === 'delivery')!, id: 'delivery-backup', title: '交付核对接续' });
-  const sent: string[] = [], updated: string[] = [];
-  const work = await openCollaboration(cfg, auth, undefined, {
-    async send(target, _key, body) {
-      assert.ok('user' in target);
-      sent.push(body);
-      return { ref: 'om_inbox', chat: 'oc_inbox' };
-    },
-    async update(ref, body) { assert.equal(ref, 'om_inbox'); updated.push(body); },
-  });
+  const work = await openCollaboration(cfg, auth);
   t.after(async () => { await work.close(); await rm(state, { recursive: true, force: true }); });
-  const account = { provider: 'feishu' as const, namespace: 'app', id: 'ou_product', label: 'product' };
-  assert.ok(work.proveAccount(work.accountProof('product', 'feishu').command.split(' ')[1]!, account));
-  work.confirmAccount('product', 'feishu', account);
   const material = (title: string, visibility: 'project' | 'restricted') => work.addKnowledge('product', 'store',
     { title, visibility, kind: 'reference', body: '测试资料 ' + title, conditions: '联调' });
   const publicRules = material('公开规则', 'project');
   const privateDelivery = material('仅授权的交付证据', 'restricted');
   cfg.projects[0]!.delegations = [
     { from: 'summary', to: 'rules', maxChildren: 2, maxDepth: 1, scope: { title: '核对规则', request: '只看规则', material: [publicRules] } },
-    { from: 'summary', to: 'delivery', maxChildren: 2, maxDepth: 1,
+    { from: 'summary', to: 'delivery', after: ['rules'], maxChildren: 2, maxDepth: 1,
       scope: { title: '核对交付', request: '只看交付', allowRestricted: true, material: [privateDelivery] } },
   ];
+  const cyclic = structuredClone(cfg);
+  cyclic.projects[0]!.delegations[0]!.after = ['delivery'];
+  assert.throws(() => settingsSchema.parse(cyclic), /成环/);
   async function until<T>(fn: () => T | undefined | false) {
     for (let i = 0; i < 140; i++) { const result = fn(); if (result) return result; await delay(50); }
     assert.fail('等待工单状态超时');
   }
   const get = (id: string) => work.detail('product', id);
   const accept = (id: string, revision: string) => work.accept('product', id, revision, '仅本测试', '');
-  const start = work.start('product', { project: 'store', agent: 'summary', title: '小屏联合核对', request: '两项齐备才汇总',
+  const message = work.postConversation('product', 'store', { text: '门店推荐理由联合核对', nonce: randomUUID() });
+  const linked = () => work.conversation('engineering', 'store', { message: message.id })[0]!.assigned[0]!;
+  const thread = () => linked().progress!;
+  const start = work.start('product', { project: 'store', sourceMessage: message.id, agent: 'summary', title: '小屏联合核对', request: '两项齐备才汇总',
     priority: 'normal', nonce: randomUUID(), material: [publicRules, privateDelivery] });
   const parent = await until(() => work.resolveStart('product', start.trigger));
   const parentGrant = await until(() => get(parent).requests[0]);
@@ -81,7 +75,27 @@ test('受限子单单独授权，旧执行退出后接续，两项齐备才出�
   });
   const open = (agent: string) => work.resolveIntake('product',
     intakes.find(row => row.request?.function === agent)!.subject, { action: 'create', agent }).ticket!;
-  const rules = open('rules'), delivery = open('delivery');
+  assert.deepEqual(intakes.find(row => row.request?.function === 'delivery')?.waiting, ['rules']);
+  assert.throws(() => open('delivery'), /前置/);
+  assert.deepEqual(intakes.filter(item => item.actionable).map(item => item.request?.function), ['rules']);
+  assert.deepEqual(intakes.find(item => item.request?.function === 'rules')?.eligibleAgents, ['rules']);
+  assert.equal(linked().review, false);
+  assert.equal(thread().total, 2);
+  assert.equal(thread().ready, 0);
+  assert.equal(thread().next?.title, '核对规则');
+  assert.equal(thread().deferred?.title, '核对交付');
+  const rules = open('rules');
+  const rulesResult = await until(() => get(rules).result);
+  assert.throws(() => open('delivery'), /前置/);
+  assert.equal(thread().ready, 0, '交付未验收不能释放前置');
+  await accept(rules, rulesResult.revision);
+  await until(() => get(parent).requiredChildren.find(row => row.child === rules)?.ready);
+  assert.equal(thread().ready, 1);
+  assert.equal(thread().deferred, undefined);
+  assert.equal(thread().next?.title, '核对交付');
+  assert.deepEqual(work.needsYou('product').filter(item => item.ticket === parent && item.actionable)
+    .map(item => item.request?.function), ['delivery']);
+  const delivery = open('delivery');
   assert.equal(open('delivery'), delivery);
   const grant = await until(() => get(delivery).requests[0]);
   assert.notEqual(grant.id, parentGrant.id);
@@ -104,7 +118,6 @@ test('受限子单单独授权，旧执行退出后接续，两项齐备才出�
   work.changeAccess('product', delivery, grant.id, 'revoked');
   assert.equal(work.executionSnapshot('engineering', delivery, running.id).readable, false);
   await until(() => get(delivery).runs[0]?.state === 'cancelled');
-  await accept(rules, (await until(() => get(rules).result)).revision);
   assert.equal(get(parent).result, undefined);
   assert.equal(get(parent).recovery?.kind, 'child-results-pending');
   await until(() => get(parent).requiredChildren.find(row => row.child === rules)?.ready);
@@ -127,17 +140,20 @@ test('受限子单单独授权，旧执行退出后接续，两项齐备才出�
   await accept(delivery, childResult.revision);
   const summary = await until(() => get(parent).result);
   assert.ok(get(parent).requiredChildren.every(row => row.ready));
+  assert.equal(linked().review, true);
+  assert.deepEqual(JSON.parse(JSON.stringify(thread())), { total: 2, ready: 2 }, '讨论只投影进度，不复制子单资料或执行快照');
+  assert.equal(get(parent).requiredChildren.find(row => row.child === delivery)?.proof?.revision, childResult.revision);
+  assert.equal(get(parent).requiredChildren.find(row => row.child === rules)?.proof?.summary, '三档通过。');
   assert.equal(get(parent).runs.length, 2);
-  const cardNeedle = '验收当前版本 · ' + parent.slice(0, 8);
-  await until(() => updated.at(-1)?.includes(cardNeedle));
-  assert.equal(sent.length, 1);
-  assert.equal(updated.filter(body => body.includes(cardNeedle)).length, 1);
   work.changeAccess('product', delivery, renewal.id, 'revoked');
   assert.equal(get(parent).result, undefined);
+  assert.equal(get(parent).requiredChildren.find(row => row.child === delivery)?.proof, undefined);
+  assert.equal(thread().ready, 1, '撤权后不在讨论中沿用失效结果');
+  assert.equal(linked().review, false);
+  assert.doesNotMatch(JSON.stringify(thread()), /交付证据已核对|仅授权|三档通过/);
+  assert.equal(get(parent).requiredChildren.find(row => row.child === rules)?.proof?.summary, '三档通过。');
   assert.equal(work.executionSnapshot('product', parent, summary.run).readable, false);
   await assert.rejects(accept(parent, summary.revision), { status: 409 });
-  await until(() => !!updated.at(-1) && !updated.at(-1)!.includes(cardNeedle));
-  assert.equal(sent.length, 1);
   assert.equal(get(parent).runs.length, 2);
 
   const recovery = { nonce: randomUUID(), reason: '恢复挂起的汇总', version: 1 };
@@ -171,12 +187,11 @@ test('受限子单单独授权，旧执行退出后接续，两项齐备才出�
   const combined = context?.events.filter(event => event.type === 'task.child-results');
   assert.equal(combined?.length, 1);
   const results = JSON.parse(combined![0]!.detail);
+  assert.deepEqual(results.map((row: { body: string }) => row.body), ['三档通过。', '交付证据已核对。']);
+  assert.ok(results.every((row: { acceptedBy: string; truncated: boolean }) => row.acceptedBy === 'product' && !row.truncated));
   assert.deepEqual(results.map(({ child, version }: { child: string; version: number }) => [child, version]), [[rules, 1], [delivery, 2]]);
   assert.ok(!context?.events.some(event => event.type === 'task.previous-output'));
   assert.equal(work.needsYou('product').filter(row => row.ticket === parent && row.kind === 'acceptance').length, 1);
-  await until(() => updated.at(-1)?.includes(cardNeedle));
-  assert.equal(sent.length, 1);
-  assert.equal(updated.filter(body => body.includes(cardNeedle)).length, 2);
   // A second parent checks a real role-preserving handoff while the sibling has already finished.
   const secondStart = work.start('product', { project: 'store', agent: 'summary', title: '门店推荐理由 · 子单交接', request: '核对两项',
     priority: 'normal', nonce: randomUUID(), material: [publicRules, privateDelivery] });
@@ -192,8 +207,10 @@ test('受限子单单独授权，旧执行退出后接续，两项齐备才出�
   });
   const child = (agent: string) => work.resolveIntake('product', proposals.find(row => row.request?.function === agent)!.subject,
     { action: 'create', agent }).ticket!;
-  const sibling = child('rules'), changed = child('delivery');
+  const sibling = child('rules');
   await accept(sibling, (await until(() => get(sibling).result)).revision);
+  await until(() => get(second).requiredChildren.find(row => row.child === sibling)?.ready);
+  const changed = child('delivery');
   const acceptedSibling = get(sibling).work.accepted;
   await allow(changed);
   const old = await until(() => {

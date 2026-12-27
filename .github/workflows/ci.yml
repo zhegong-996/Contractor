@@ -37,7 +37,7 @@ jobs:
           CONTRACTOR_TEST_EXECUTION: contractor
           COLLAB_ALLOW_TMP_STATE: '1'
         run: |
-          node --import tsx --test tests/workbench-owned-scheduler.test.ts tests/workbench-required-answers.test.ts tests/workbench-remote-runner.test.ts tests/workbench-platform-agent.test.ts tests/workbench-ticket-recovery.test.ts tests/workbench-task-center.test.ts
+          node --import tsx --test tests/workbench-owned-scheduler.test.ts tests/workbench-required-answers.test.ts tests/workbench-remote-runner.test.ts tests/workbench-agent-roles.test.ts tests/workbench-ticket-recovery.test.ts tests/workbench-task-center.test.ts
       - run: npm run typecheck
       - run: npm run build:ui
       - run: npm run audit:upstream -- --browser
@@ -45,10 +45,9 @@ jobs:
         env:
           PYTHONDONTWRITEBYTECODE: '1'
         run: |
-          python -m pip install ./upstream/octop-memory ./upstream/octop-gateway
+          python -m pip install ./upstream/octop-memory
           python tests/deepseek-readonly.py
           python tests/octop-memory-native.py
-          python tests/octop-im-native.py
       - run: npm run package:runner
       - name: Verify runner installation without a bundled sandbox
         run: |
@@ -64,3 +63,11 @@ jobs:
             exit 1
           fi
       - run: npm run package:source -- --committed
+      - name: Start a clean workbench from the distribution
+        env:
+          COLLAB_ALLOW_TMP_STATE: '1'
+        run: |
+          unpacked=$(mktemp -d "$PWD/dist/source-check-XXXXXX")
+          tar -xzf dist/source/contractor-collab-*.tar.gz -C "$unpacked" --strip-components=1
+          cd "$unpacked"
+          node --import tsx --test --test-concurrency=1 tests/workbench-mobile.test.ts tests/workbench-project-permissions.test.ts tests/workbench-topic-consultation.test.ts

@@ -163,6 +163,7 @@ function PersonalAgentForm({ current, project, canConnect }: { current: Agent; p
   const draft = saved ?? initial;
   const dirty = JSON.stringify(draft) !== JSON.stringify(initial);
   const conflict = draft.revision !== revision;
+  const configurable = current.choices.some(model => model.available);
   const { run, busy } = useActions();
   return <form className="detail-stack harness-form" aria-label="个人 Agent 配置" onSubmit={async event => {
     event.preventDefault();
@@ -177,28 +178,35 @@ function PersonalAgentForm({ current, project, canConnect }: { current: Agent; p
           {current.enabled ? '模型已配置' : current.selection ? '模型当前不可用' : '待配置模型'}
         </Pill>
       </div>
-      <a className="text-button" href={personalChatRoute(undefined, project)}><Bot size={16} />打开我的会话</a>
+      {current.enabled && !dirty && <a className="text-button" href={personalChatRoute(undefined, project)}><Bot size={16} />打开我的会话</a>}
     </header>
     <Section title="基本信息">
       <div className="form-grid">
         <Field label="名称"><Input aria-label="名称" required maxLength={80} value={draft.title}
           onChange={e => remember({ ...draft, title: e.target.value })} /></Field>
-        <Field label="轻量模型"><ModelPicker label="轻量模型" choices={current.choices} selection={draft.selection}
-          onChange={selection => remember({ ...draft, selection })} /></Field>
+        {(configurable || draft.selection) && <Field label="对话模型"><ModelPicker label="对话模型" choices={current.choices} selection={draft.selection}
+          onChange={selection => remember({ ...draft, selection })} /></Field>}
       </div>
-      {!current.choices.length && <p className="muted-text">{canConnect ? <a href="#/platform?tab=models">连接团队模型</a> : '请联系平台管理员在「模型服务」连接团队模型。'}</p>}
-      <div className="harness-field"><Field label="简介"><Input aria-label="简介" maxLength={240} value={draft.description}
-        onChange={e => remember({ ...draft, description: e.target.value })} /></Field></div>
+      {!configurable && <p className="info-callout">{canConnect ? <a href="#/platform?tab=models">先连接并许可团队模型</a>
+        : '还没有可用的对话模型。请平台管理员检查模型连接和许可。'}</p>}
+      {configurable && !draft.selection && <p className="muted-text">选择模型并保存后，就能在个人会话试聊。发送消息才会使用额度。</p>}
     </Section>
-    <HarnessPrompt value={draft.instructions} limit={2000} contract={current.contract}
-      onChange={instructions => remember({ ...draft, instructions })} />
-    <HarnessSkills path="account/personal-agent/skills" scope="personal" purpose="personal" bindings={draft.harness}
-      mounts={current.mounts} onChange={harness => remember({ ...draft, harness })} />
-    <Section title="经验与上下文">
-      <ContextModules modules={current.modules} bindings={draft.harness} onChange={harness => remember({ ...draft, harness })} />
-      <div className="harness-field"><Field label="经验内容"><TextArea aria-label="经验内容" rows={4} maxLength={4000}
-        value={draft.experience} onChange={e => remember({ ...draft, experience: e.target.value })} /></Field></div>
-    </Section>
+    <details className="form-disclosure agent-advanced">
+      <summary>简介、提示词、技能与经验{draft.harness.skills.length > 0 && ' · 已选 ' + draft.harness.skills.length + ' 项技能'}</summary>
+      <div className="detail-stack">
+        <div className="harness-field"><Field label="简介"><Input aria-label="简介" maxLength={240} value={draft.description}
+            onChange={e => remember({ ...draft, description: e.target.value })} /></Field></div>
+        <HarnessPrompt value={draft.instructions} limit={2000} contract={current.contract}
+          onChange={instructions => remember({ ...draft, instructions })} />
+        <HarnessSkills path="account/personal-agent/skills" scope="personal" purpose="personal" bindings={draft.harness}
+          mounts={current.mounts} onChange={harness => remember({ ...draft, harness })} />
+        <Section title="经验与上下文">
+          <ContextModules modules={current.modules} bindings={draft.harness} onChange={harness => remember({ ...draft, harness })} />
+          <div className="harness-field"><Field label="经验内容"><TextArea aria-label="经验内容" rows={4} maxLength={4000}
+            value={draft.experience} onChange={e => remember({ ...draft, experience: e.target.value })} /></Field></div>
+        </Section>
+      </div>
+    </details>
     <HarnessSave conflict={conflict} dirty={dirty} busy={busy} savedAt={'配置版本 ' + short(current.revision, 8)}
       keep={() => remember({ ...draft, revision: current.revision })} refresh={() => remember(undefined)} />
   </form>;
@@ -220,7 +228,7 @@ export function MyWorkers({ workspace }: { workspace: Overview }) {
   if (!data.data) return <Loading />;
   const { projects, devices, connectUrl } = data.data;
   const local = workspace.agents.some(agent => agent.owner === workspace.actor && agent.active && agent.executionCapabilities.local
-    && projects.some(project => agent.projects.includes(project.id)));
+    && projects.some(project => agent.activeProjects.includes(project.id)));
   return <>
     {data.error && <Failure error={new Error('暂时无法刷新设备，以下是上次状态。')} retry={() => void data.refetch()} />}
     <Section title="我的 Worker" action={!connectUrl && local && <Button size="sm" variant="outline" onClick={() => setPair(true)}>连接工作台主机</Button>}>

@@ -22,10 +22,12 @@ export function openAgentDirectory(db: DatabaseSync, config: Pick<Settings, 'age
   }
   for (const expert of experts) register(octopAgent(expert));
 
-  function available(agent: Agent | undefined, project: Project, canStart: (project: Project, owner: string) => boolean): agent is Agent {
-    if (!agent) return false;
+  function enabled(agent: Agent) {
     const row = db.prepare('SELECT active FROM workbench_agent WHERE id=?').get(agent.id);
-    return agent.active && (!row || Number(row.active) === 1) && executionCapabilities(agent).available
+    return agent.active && (!row || Number(row.active) === 1);
+  }
+  function available(agent: Agent | undefined, project: Project, canStart: (project: Project, owner: string) => boolean): agent is Agent {
+    return !!agent && enabled(agent) && executionCapabilities(agent).available
       && agent.projects.includes(project.id) && canStart(project, agent.owner);
   }
 
@@ -38,5 +40,5 @@ export function openAgentDirectory(db: DatabaseSync, config: Pick<Settings, 'age
     return agent;
   }
   const version = (agent: Agent) => digest({ ...agent, projects: configuredProjects.get(agent.id) });
-  return { agentById, octopAgent, register, available, setActive, version };
+  return { agentById, octopAgent, register, enabled, available, setActive, version };
 }

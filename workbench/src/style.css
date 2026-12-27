@@ -427,7 +427,6 @@ a.external:hover, a.text-button:hover { text-decoration: underline; text-underli
 .pill-red { color: #9b263b; background: #feeff1; }
 .dot { width: 6px; height: 6px; background: currentColor; border-radius: 100%; flex: none; }
 .source-tag { display: inline-block; padding: 1px 5px; border-radius: 4px; font-size: 10px; font-weight: 670; background: #eef4fb; color: #455f83; white-space: nowrap; }
-.source-feishu,.source-feishu-doc { background: #e9f1ff; color: #2e557e; }
 .source-github { background: #eeedf2; color: #49404e; }
 .empty { min-height: 150px; padding: 26px 16px; display: flex; align-items: center; justify-content: center; flex-direction: column; gap: 8px; text-align: center; color: var(--dim); }
 .empty strong { font-size: 14px; color: var(--ink); }
@@ -465,6 +464,9 @@ input[type=checkbox] { width: 15px; height: 15px; accent-color: var(--accent); }
 .toast { position: fixed; z-index: 40; right: 20px; bottom: 20px; max-width: calc(100vw - 32px); padding: 11px 15px; background: #193558; color: white; border-radius: 9px; box-shadow: 0 4px 16px #102f5626; display: flex; align-items: center; gap: 7px; }
 
 .markdown { min-width: 0; overflow-wrap: anywhere; line-height: 1.7; }
+.markdown :is(p, li) { white-space: pre-line; }
+.markdown a.external { max-width: 100%; }
+.markdown pre { white-space: pre; }
 .markdown > :not(:last-child) { margin-bottom: .6em; }
 .markdown h1 { font-size: 20px; }
 .markdown h2 { font-size: 16px; }
@@ -497,24 +499,8 @@ input[type=checkbox] { width: 15px; height: 15px; accent-color: var(--accent); }
 .login-brand { display: flex; align-items: center; gap: 10px; margin-bottom: 27px; color: var(--ink); font-size: 19px; font-weight: 740; letter-spacing: -.035em; }
 .login-brand .logo { width: 38px; height: 38px; border-radius: 10px; }
 .login-sheet h1 { margin: 0 0 12px; font-size: clamp(23px, 5vw, 28px); line-height: 1.28; }
-.login-enterprise { display: grid; gap: 12px; }
-.login-enterprise p { margin: 0; }
-.login-enterprise .login-primary, .login-password [type=submit] { min-height: 46px; justify-content: space-between; }
-.login-primary > span { display: inline-flex; align-items: center; gap: 9px; }
-.login-hint { color: var(--dim); }
-.login-first-time { font-size: 12px; line-height: 1.5; }
-.login-notice { color: var(--ink); background: var(--accent-soft); padding: 10px 12px; border-radius: 8px; margin: 0 0 14px; }
-.login-modes > .ant-tabs-nav .ant-tabs-nav-list { width: 100%; }
-.login-modes > .ant-tabs-nav .ant-tabs-tab { flex: 1; justify-content: center; margin: 0; }
-.login-modes > .ant-tabs-nav .ant-tabs-tab-btn { min-height: 28px; display: flex; align-items: center; }
-.login-qr { display: grid; justify-items: center; gap: 9px; padding-top: 3px; text-align: center; }
-.login-qr-frame { width: min(100%, 310px); height: 254px; display: grid; place-items: center; background: #fff; }
-.login-qr-frame[data-provider="dingtalk"] { height: 300px; }
-.login-qr-frame[data-provider="wecom"] { height: 400px; }
-.login-qr-frame iframe { width: 100%; height: 100%; display: block; border: 0; }
-.login-qr p { margin: 0; color: var(--ink); }
+.login-password [type=submit] { min-height: 46px; justify-content: space-between; }
 .login-password { margin-top: 5px; }
-.login-callback { overflow-wrap: anywhere; }
 .worker-frozen-prompt { white-space: pre-wrap; overflow-wrap: anywhere; margin: 10px 0 0; max-height: 28rem;
   overflow: auto; padding: 12px; border-radius: 8px; background: var(--tint); }
 
@@ -531,7 +517,7 @@ input[type=checkbox] { width: 15px; height: 15px; accent-color: var(--accent); }
   .dashboard-grid { grid-template-columns: minmax(0,1fr); }
   .dashboard-side { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(238px,100%),1fr)); }
 }
-@media (max-width: 760px) {
+@media (max-width: 760px), (max-width: 1024px) and (max-height: 490px) {
   .toolbar { height: 54px; padding: 0 10px 0 5px; gap: 7px; }
   .toolbar-path a svg { display: none; }
   .toolbar-path ol { gap: 4px; }
@@ -647,7 +633,7 @@ input[type=checkbox] { width: 15px; height: 15px; accent-color: var(--accent); }
 .agent-roles svg { color: var(--accent); flex: none; margin-top: 2px; }
 .agent-roles strong { display: block; font-size: 13px; }
 .agent-roles p { margin: 3px 0 0; font-size: 12px; color: var(--dim); line-height: 1.5; }
-@media (max-width: 760px) { .agent-roles { grid-template-columns: 1fr; } }
+@media (max-width: 760px), (max-width: 1024px) and (max-height: 490px) { .agent-roles { grid-template-columns: 1fr; } }
 @media (max-width: 720px) {
   .changes-layout { grid-template-columns: 140px minmax(0, 1fr); }
 }
@@ -835,7 +821,7 @@ input[type=checkbox] { width: 15px; height: 15px; accent-color: var(--accent); }
   .chat-content[data-context] { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr) minmax(0, 25%); }
   .chat-context { border-top: 1px solid var(--line); border-left: 0; }
 }
-@media (max-width: 760px) {
+@media (max-width: 760px), (max-width: 1024px) and (max-height: 490px) {
   .chat-split[data-has-detail=true] .chat-detail { display: flex; }
   .chat-heading { padding: 6px 10px 6px 4px; }
   .chat-heading-title { gap: 3px; }
@@ -1048,7 +1034,7 @@ input[type=checkbox] { width: 15px; height: 15px; accent-color: var(--accent); }
 .pill.ant-tag, .version-badge.ant-tag { margin-inline-end: 0; }
 .pill.ant-tag { display: inline-flex; align-items: center; gap: 5px; }
 .pill.ant-tag .dot { flex: none; }
-@media (max-width: 760px) {
+@media (max-width: 760px), (max-width: 1024px) and (max-height: 490px) {
   .settings-toolbar { gap: 8px; padding-inline: 10px; }
   .settings-toolbar > .settings-location { padding-inline-start: 8px; }
   .settings-toolbar .text-button { min-height: 44px; font-size: 12px; }

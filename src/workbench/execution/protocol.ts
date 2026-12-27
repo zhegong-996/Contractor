@@ -1,5 +1,7 @@
 import { z } from 'zod';
 
+export const workResultType = 'contractor.work-result';
+
 const bounded = (max: number) => z.string().refine(value => [...value].length <= max);
 const prose = (max: number) => bounded(max).refine(value => !!value.trim());
 const usage = z.object({ input: z.number().nonnegative().optional(), output: z.number().nonnegative().optional(),

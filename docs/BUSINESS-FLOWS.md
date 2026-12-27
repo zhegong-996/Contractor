@@ -7,38 +7,34 @@
 ```mermaid
 sequenceDiagram
     actor U as 成员
-    participant IM as 主 IM 渠道
-    participant A as 登录回调
+    participant A as 移动或桌面工作台
     participant C as 核心
     participant AD as 管理员
-    U->>IM: 扫码或授权
-    IM->>A: 回传 code + state
-    A->>C: 校验应用、身份与组织
-    alt 已有账号
-        C->>U: 建立会话，回到原链接
-    else 新身份
-        C->>AD: 生成开通申请待办
-        AD->>C: 审批角色、停用或撤销会话
-    end
+    AD->>C: 创建一次性邀请并指定平台角色
+    AD->>U: 私下交付本人专用链接
+    U->>A: 首次设置密码或使用原账号登录
+    A->>C: 核对链接、账号和组织
+    C->>U: 建立会话，独立检查项目权限
 ```
 
-## 2. 渠道接入、过滤与归属
+## 2. 接入、过滤与归属
 
 ```mermaid
 sequenceDiagram
-    participant S as 飞书 / GitHub / 其他 IM
+    participant S as 工作台或 GitHub
     participant IN as 持久入站
     participant F as 过滤器
     participant H as 待我处理
-    participant C as 核心
-    S->>IN: 事件先落盘再处理
-    IN->>IN: 按渠道消息标识与修订去重
+    participant C as 项目会话
+    participant W as 工单
+    S->>IN: 读取委托、留言或代码事件
+    IN->>IN: 按提交标识或事件修订去重
     IN->>F: 归一化地址与发送者
-    F->>F: 绑定项目成员，跳过机器人自身
+    F->>F: 核对发起人身份和项目权限
     alt 明确引用或委托
-        F->>C: 续原单或按职责开单
-    else 未点名反馈
-        F->>C: 按时间窗归纳进主题
+        F->>W: 按授权创建或接续工单
+    else 普通留言
+        F->>C: 追加到项目或主题会话
     else 归属冲突
         F->>H: 保留原消息，交维护人确认
     end
@@ -96,14 +92,13 @@ sequenceDiagram
 ```mermaid
 sequenceDiagram
     actor U as 成员
-    participant CV as 会话（群聊 / 个人）
+    participant CV as 会话（项目 / 个人）
     participant AG as Agent
     participant C as 核心
     U->>CV: @ 提及 Agent 或个人对话
     CV->>AG: 携带主题上下文与授权资料
     AG->>CV: 回复并附出处
     CV->>U: 原会话回传
-    U->>C: 可选公开到飞书或选定 IM
 ```
 
 ## 7. 验收与知识回流
@@ -142,11 +137,11 @@ sequenceDiagram
 
 | 模块 | 时序图 | 主要实现 |
 | --- | --- | --- |
-| 登录与身份 | §1 | [im-login](../src/workbench/im-login.ts) · [permission-admin](../src/workbench/permission-admin.ts) |
-| 渠道与过滤 | §2 | [intake](../src/workbench/intake.ts) · [channel-workflow](../src/workbench/channel-workflow.ts) |
+| 登录与身份 | §1 | [账号](../src/console-auth.ts) · [成员权限](../src/workbench/permission-admin.ts) |
+| 会话与仓库事件 | §2 | [intake](../src/workbench/intake.ts) · [channel-workflow](../src/workbench/channel-workflow.ts) |
 | 路由派工 | §3 | [router](../src/workbench/router.ts) · [dispatch-workflow](../src/workbench/dispatch-workflow.ts) |
 | 执行与回执 | §4 | [execution/scheduler](../src/workbench/execution/scheduler.ts) · [execution-receipts](../src/workbench/execution-receipts.ts) |
 | 交付与 CI | §5 | [github-delivery](../src/workbench/github-delivery.ts) · [delivery-evidence](../src/workbench/delivery-evidence.ts) |
 | 会话与咨询 | §6 | [conversation-index](../src/workbench/conversation-index.ts) · [topic-context](../src/workbench/topic-context.ts) |
 | 验收与知识 | §7 | [ticket-acceptance](../src/workbench/ticket-acceptance.ts) · [knowledge](../src/workbench/knowledge.ts) |
-| 运维与恢复 | §8 | [feishu-ingress-service](../src/workbench/feishu-ingress-service.ts) · [octop-index-service](../src/workbench/octop-index-service.ts) |
+| 运维与恢复 | §8 | [账本](../src/workbench/ledger-backup.ts) · [知识检索](../src/workbench/octop-index-service.ts) |

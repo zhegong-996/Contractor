@@ -7,12 +7,12 @@ function values(field: string, min: number, max: number) {
   const result = new Set<number>();
   for (const section of field.split(',')) {
     const parts = /^(\*|\d+)(?:-(\d+))?(?:\/(\d+))?$/.exec(section);
-    if (!parts || parts[1] === '*' && parts[2]) throw new Error('群整理排程字段无效');
+    if (!parts || parts[1] === '*' && parts[2]) throw new Error('例行任务排程字段无效');
     const start = parts[1] === '*' ? min : Number(parts[1]);
     const end = parts[2] ? Number(parts[2]) : parts[1] === '*' || parts[3] ? max : start;
     const step = Number(parts[3] ?? 1);
     if (start < min || end > max || end < start || step < 1 || !Number.isSafeInteger(step))
-      throw new Error('群整理排程字段超出范围');
+      throw new Error('例行任务排程字段超出范围');
     for (let number = start; number <= end; number += step) result.add(number);
   }
   return [...result].sort((a, b) => a - b);
@@ -20,7 +20,7 @@ function values(field: string, min: number, max: number) {
 
 export function digestSchedule(expression: string) {
   const parts = expression.trim().split(/\s+/);
-  if (parts.length !== 5) throw new Error('群整理排程须包含五个字段');
+  if (parts.length !== 5) throw new Error('例行任务排程须包含五个字段');
   const minutes = values(parts[0]!, 0, 59);
   const hours = values(parts[1]!, 0, 23);
   const dates = values(parts[2]!, 1, 31);

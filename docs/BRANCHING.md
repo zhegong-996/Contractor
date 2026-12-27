@@ -19,13 +19,13 @@ DeepSeek Harness 的公开仓库目前同样以单个受保护的默认分支为
 | --- | --- | --- |
 | `main` | 永久 | 唯一默认开发线，始终保持可安装、可测试，并作为发布和协作基线 |
 | `feat/<area>-<intent>` | 短期 | 新能力，例如 `feat/router-fallback`、`feat/knowledge-recall` |
-| `fix/<area>-<intent>` | 短期 | 修复，例如 `fix/worker-receipt-replay`、`fix/im-thread-mapping` |
+| `fix/<area>-<intent>` | 短期 | 修复，例如 `fix/worker-receipt-replay`、`fix/mobile-session` |
 | `refactor/<area>-<intent>` | 短期 | 不改变外部行为的结构调整，例如 `refactor/execution-ports` |
 | `docs/<intent>` | 短期 | 文档、图示和仓库说明 |
 | `release/v<major.minor>` | 仅在需要并行维护旧版本时创建 | 补丁发布与回滚；修复仍需合回 `main` |
 | `exp/<owner>-<topic>` | 时间受限，最多一个探索周期 | 无法先定义兼容契约的技术验证；明确保留或放弃，不直接当成产品集成分支 |
 
-`<area>` 使用稳定领域名，例如 `auth`、`project`、`gateway`、`router`、`worker`、`delivery`、`knowledge`、`frontend`、`infra`。它只是分支名的检索标签，不改变模块所有权。
+`<area>` 使用稳定领域名，例如 `auth`、`project`、`mobile`、`router`、`worker`、`delivery`、`knowledge`、`frontend`、`infra`。它只是分支名的检索标签，不改变模块所有权。
 
 不建立 `router`、`worker`、`knowledge`、`frontend` 这类永久模块分支。个人 Agent 可以同时修改 `src/workbench/router.ts`、`workbench/src` 和相关测试，并通过一个 Pull Request 保持契约一致。
 
@@ -55,7 +55,7 @@ DeepSeek Harness 的公开仓库目前同样以单个受保护的默认分支为
 
 - 项目、主题、工单、运行、回执和知识版本的共享数据结构。
 - 身份、项目权限、Worker 授权、模型路由和积分扣减。
-- Gateway 入站、原会话地址、重复消息与出站回执协议。
+- 项目会话、提交去重和原单接续。
 - 调度器、Worker 或插件注册协议的兼容变化。
 - 浏览器 API 与前端动作之间的权限和状态变化。
 

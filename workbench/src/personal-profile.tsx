@@ -7,7 +7,6 @@ import { avatarDesigns } from './components/avatar.tsx';
 import { Button } from './components/button.tsx';
 import { Input } from './components/input.tsx';
 import { SettingsDrawer } from './components/settings-drawer.tsx';
-import { imNames } from './im-login.tsx';
 import { Avatar, Failure, Field, Loading, Section, useActions } from './ui.tsx';
 
 type Choice = PersonalProfile['avatarChoice'];
@@ -68,9 +67,8 @@ function ProfileEditor({ profile, close }: { profile: PersonalProfile; close: ()
   }, [upload]);
   const uploaded = previewUrl ? { kind: 'image' as const, src: previewUrl }
     : profile.avatarChoice.kind === 'upload' ? profile.avatar : undefined;
-  const preview = choice.kind === 'auto' ? profile.syncedAvatar : choice.kind === 'upload' ? uploaded : choice;
-  const baseName = profile.syncedName ?? profile.username;
-  const origin = profile.syncProvider ? imNames[profile.syncProvider] : 'IM';
+  const preview = choice.kind === 'auto' ? undefined : choice.kind === 'upload' ? uploaded : choice;
+  const baseName = profile.defaultName ?? profile.username;
   const changed = displayName.trim() !== profile.customName || bio.trim() !== (profile.bio ?? '')
     || JSON.stringify(choice) !== JSON.stringify(profile.avatarChoice) || !!upload && choice.kind === 'upload';
   return <SettingsDrawer title="编辑个人资料" close={close} submit={{ form: 'member-profile', label: '保存资料', disabled: !changed || preparing }}>
@@ -85,7 +83,7 @@ function ProfileEditor({ profile, close }: { profile: PersonalProfile; close: ()
         <Avatar value={profile.username} avatar={preview} size="large" />
         <div><strong>{displayName.trim() || baseName}</strong><p className="muted-text">账号 {profile.username}</p></div>
       </div>
-      <Field label="显示名称" hint={profile.syncedName ? '留空使用' + origin + '同步名称。' : '留空显示账号名。'}>
+      <Field label="显示名称" hint="留空使用默认名称。">
         <Input value={displayName} placeholder={baseName} maxLength={60} onChange={event => setDisplayName(event.target.value)} />
       </Field>
       <Field label="个人简介" hint="同项目成员和平台成员管理员可见。">
@@ -96,8 +94,8 @@ function ProfileEditor({ profile, close }: { profile: PersonalProfile; close: ()
         <div className="profile-avatar-options">
           <label className="profile-avatar-option">
             <input type="radio" name="avatar" checked={choice.kind === 'auto'} onChange={() => select({ kind: 'auto' })} />
-            <Avatar size="medium" value={profile.username} avatar={profile.syncedAvatar} />
-            <span>{profile.syncedAvatar ? origin + '头像' : '自动选择'}</span><Check className="profile-avatar-check" size={13} aria-hidden="true" />
+            <Avatar size="medium" value={profile.username} avatar={undefined} />
+            <span>自动选择</span><Check className="profile-avatar-check" size={13} aria-hidden="true" />
           </label>
           {avatarPresets.map(id => <label className="profile-avatar-option" key={id}>
             <input type="radio" name="avatar" checked={choice.kind === 'preset' && choice.id === id} onChange={() => select({ kind: 'preset', id })} />

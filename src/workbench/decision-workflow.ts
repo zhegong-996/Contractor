@@ -2,24 +2,26 @@ import type { Project } from './config.ts';
 import type { HumanDecision, HumanDecisionKind, HumanDecisions } from './human-decisions.ts';
 
 type DecisionRequest = Omit<Parameters<HumanDecisions['open']>[0], 'member' | 'project'>;
-type Notification = { targeted: boolean; originalThread?: true };
 
 export function openDecisionWorkflow(decisions: HumanDecisions, ports: {
   owner: (project: Project) => string | undefined;
   mayStart: (project: Project, actor: string) => boolean;
   decisionAllowed: (decision: HumanDecision, actor: string) => boolean;
-  opened: (project: Project, decision: HumanDecision) => Notification;
-  closed: (decision: HumanDecision) => void;
 }) {
   function askHuman(project: Project, input: DecisionRequest, recipient = ports.owner(project), previous?: string) {
     if (!recipient || !ports.mayStart(project, recipient)) return;
-    const decision = decisions.open({ ...input, project: project.id, member: recipient }, previous);
-    return { decision, ...ports.opened(project, decision) };
+    const target = { ...input, project: project.id, member: recipient };
+    if (input.kind === 'approval' || input.kind === 'acceptance') {
+      const prior = decisions.lastReview(target);
+      if (prior && !prior.closedAt) return { decision: prior };
+      previous = prior?.id ?? previous;
+    }
+    const decision = decisions.open(target, previous);
+    return { decision };
   }
 
   function closeHumanDecision(decision: HumanDecision) {
     decisions.close(decision);
-    ports.closed(decision);
   }
 
   function closeDecision(kind: HumanDecisionKind, subject: string) {
